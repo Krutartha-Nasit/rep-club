@@ -3,7 +3,7 @@ import { supabase } from './lib/supabase';
 import {
   Flame, Trophy, Dumbbell, Users, User, Bell, Plus, Check,
   Heart, MessageSquare, Send, Trash2, Camera, Zap, Shield,
-  Clock, Award, Play, Square, ChevronRight, LogOut, Copy, Search, Sparkles
+  Award, Play, Square, LogOut, Copy, Search
 } from 'lucide-react';
 
 // --- TYPES ---
@@ -59,7 +59,7 @@ export default function App() {
   // App Navigation & Club State
   const [activeTab, setActiveTab] = useState<'home' | 'feed' | 'workout' | 'ranks' | 'profile'>('home');
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [clubs, setClubs] = useState<Club[]>([]);
+  const [, setClubs] = useState<Club[]>([]);
   const [activeClub, setActiveClub] = useState<Club | null>(null);
   const [clubMembers, setClubMembers] = useState<Profile[]>([]);
   const [checkedInTodayIds, setCheckedInTodayIds] = useState<Set<string>>(new Set());
@@ -90,7 +90,7 @@ export default function App() {
   // Challenges & Nudges
   const [challenges, setChallenges] = useState<any[]>([]);
   const [newChallengeTitle, setNewChallengeTitle] = useState('');
-  const [newChallengeTarget, setNewChallengeTarget] = useState(20);
+  const [newChallengeTarget] = useState(20);
   const [nudges, setNudges] = useState<any[]>([]);
   const [nudgedToday, setNudgedToday] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState<string | null>(null);
