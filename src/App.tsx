@@ -6,8 +6,7 @@ import {
   Award, Play, Square, LogOut, Copy, Search, BookOpen, Timer
 } from 'lucide-react';
 import { ExerciseLibraryModal, SmartRestTimerPill } from './components/ExerciseTools';
-import { EXERCISE_LIBRARY, ExerciseItem } from './data/exercises';
-
+import { EXERCISE_LIBRARY, type ExerciseItem } from './data/exercises';
 // --- TYPES ---
 interface Profile {
   id: string;

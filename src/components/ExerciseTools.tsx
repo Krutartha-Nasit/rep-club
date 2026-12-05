@@ -5,9 +5,9 @@ import {
 } from 'lucide-react';
 import {
   EXERCISE_LIBRARY,
-  ExerciseItem,
-  MuscleGroup,
-  EquipmentType,
+  type ExerciseItem,
+  type MuscleGroup,
+  type EquipmentType,
 } from '../data/exercises';
 
 const MUSCLE_TABS: ('All' | MuscleGroup)[] = [
