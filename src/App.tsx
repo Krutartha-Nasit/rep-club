@@ -3,8 +3,10 @@ import { supabase } from './lib/supabase';
 import {
   Flame, Trophy, Dumbbell, Users, User, Bell, Plus, Check,
   Heart, MessageSquare, Send, Trash2, Camera, Zap, Shield,
-  Award, Play, Square, LogOut, Copy, Search
+  Award, Play, Square, LogOut, Copy, Search, BookOpen, Timer
 } from 'lucide-react';
+import { ExerciseLibraryModal, SmartRestTimerPill } from './components/ExerciseTools';
+import { EXERCISE_LIBRARY, ExerciseItem } from './data/exercises';
 
 // --- TYPES ---
 interface Profile {
@@ -27,23 +29,6 @@ interface Club {
   invite_code: string;
   created_by: string;
 }
-
-const EXERCISE_LIBRARY = [
-  { name: 'Barbell Bench Press', muscle: 'Chest' },
-  { name: 'Incline Dumbbell Press', muscle: 'Chest' },
-  { name: 'Cable Flyes', muscle: 'Chest' },
-  { name: 'Pull-Ups', muscle: 'Back' },
-  { name: 'Barbell Bent-Over Row', muscle: 'Back' },
-  { name: 'Lat Pulldown', muscle: 'Back' },
-  { name: 'Barbell Back Squat', muscle: 'Legs' },
-  { name: 'Romanian Deadlift', muscle: 'Legs' },
-  { name: 'Leg Press', muscle: 'Legs' },
-  { name: 'Overhead Barbell Press', muscle: 'Shoulders' },
-  { name: 'Dumbbell Lateral Raises', muscle: 'Shoulders' },
-  { name: 'Barbell Bicep Curl', muscle: 'Arms' },
-  { name: 'Tricep Rope Pushdown', muscle: 'Arms' },
-  { name: '5K Tempo Run', muscle: 'Cardio' },
-];
 
 export default function App() {
   // Auth & Core State
@@ -81,7 +66,9 @@ export default function App() {
   const [workoutActive, setWorkoutActive] = useState(false);
   const [workoutType, setWorkoutType] = useState('Push');
   const [secondsElapsed, setSecondsElapsed] = useState(0);
-  const [exercises, setExercises] = useState<Array<{ name: string; sets: { weight: number; reps: number }[] }>>([]);
+  const [exercises, setExercises] = useState<
+    Array<{ name: string; sets: { weight: number; reps: number; done?: boolean }[] }>
+  >([]);
   const [exerciseSearch, setExerciseSearch] = useState('');
   const [workoutNotes, setWorkoutNotes] = useState('');
   const [savingWorkout, setSavingWorkout] = useState(false);
@@ -95,9 +82,29 @@ export default function App() {
   const [nudgedToday, setNudgedToday] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState<string | null>(null);
 
+  // Exercise Library & Smart Rest Timer State
+  const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  const [restTrigger, setRestTrigger] = useState<{ sec: number | null; key: number; label?: string }>({
+    sec: null,
+    key: 0,
+  });
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3500);
+  };
+
+  // Helper to start Smart Rest Timer based on exercise type
+  const triggerRestForExercise = (exerciseName: string) => {
+    const matched = EXERCISE_LIBRARY.find(
+      (e) => e.name.toLowerCase() === exerciseName.toLowerCase()
+    );
+    const restSec = matched?.defaultRestSec ?? 90;
+    setRestTrigger((prev) => ({
+      sec: restSec,
+      key: prev.key + 1,
+      label: exerciseName,
+    }));
   };
 
   // 1. Initialize Auth Session
@@ -150,9 +157,8 @@ export default function App() {
     setLoading(false);
   };
 
-  // 3. Load Group-Isolated Data (Members, Today Check-ins, Feed, Challenges, Nudges)
+  // 3. Load Group-Isolated Data
   const loadClubData = async (clubId: string, userId: string) => {
-    // Members
     const { data: mems } = await supabase
       .from('group_members')
       .select('profiles(*)')
@@ -160,7 +166,6 @@ export default function App() {
     const memberProfiles: Profile[] = (mems || []).map((m: any) => m.profiles).filter(Boolean);
     setClubMembers(memberProfiles);
 
-    // Today's Workouts in this club
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);
     const { data: todayWorkouts } = await supabase
@@ -170,7 +175,6 @@ export default function App() {
       .gte('completed_at', startOfDay.toISOString());
     setCheckedInTodayIds(new Set((todayWorkouts || []).map((w: any) => w.user_id)));
 
-    // Social Feed
     const { data: feedData } = await supabase
       .from('posts')
       .select('*, profiles(username, display_name, avatar_url), post_likes(user_id), comments(id, content, created_at, profiles(username))')
@@ -179,7 +183,6 @@ export default function App() {
       .limit(30);
     setPosts(feedData || []);
 
-    // Workout History
     const { data: hist } = await supabase
       .from('workouts')
       .select('*')
@@ -188,7 +191,6 @@ export default function App() {
       .limit(15);
     setWorkoutHistory(hist || []);
 
-    // Challenges
     const { data: chals } = await supabase
       .from('challenges')
       .select('*, challenge_participants(user_id, progress)')
@@ -196,7 +198,6 @@ export default function App() {
       .order('created_at', { ascending: false });
     setChallenges(chals || []);
 
-    // Recent Nudges received
     const { data: myNudges } = await supabase
       .from('friend_nudges')
       .select('*, sender:profiles!friend_nudges_sender_id_fkey(display_name, username)')
@@ -206,7 +207,7 @@ export default function App() {
     setNudges(myNudges || []);
   };
 
-  // 4. Realtime Subscriptions for Feed & Nudges
+  // 4. Realtime Subscriptions
   useEffect(() => {
     if (!activeClub || !session) return;
     const channel = supabase
@@ -511,7 +512,7 @@ export default function App() {
   const sortedLeaderboard = [...clubMembers].sort((a, b) => (b.xp || 0) - (a.xp || 0));
 
   return (
-    <div className="min-h-screen bg-[#09090B] text-white pb-24 max-w-lg mx-auto border-x border-zinc-900">
+    <div className="min-h-screen bg-[#09090B] text-white pb-28 max-w-lg mx-auto border-x border-zinc-900">
       {/* Toast Notification */}
       {toast && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-[#B8FF00] text-black font-bold text-xs px-4 py-2.5 rounded-full shadow-lg">
@@ -533,16 +534,25 @@ export default function App() {
           </p>
         </div>
 
-        <button
-          onClick={() => {
-            navigator.clipboard.writeText(activeClub.invite_code);
-            showToast(`Invite code ${activeClub.invite_code} copied!`);
-          }}
-          className="p-2 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-[#B8FF00]"
-          title="Copy Invite Code"
-        >
-          <Copy className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsLibraryOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-bold text-[#B8FF00] hover:border-[#B8FF00]/50"
+            title="Exercise Guides"
+          >
+            <BookOpen className="w-3.5 h-3.5" /> Guides
+          </button>
+          <button
+            onClick={() => {
+              navigator.clipboard.writeText(activeClub.invite_code);
+              showToast(`Invite code ${activeClub.invite_code} copied!`);
+            }}
+            className="p-2 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-[#B8FF00]"
+            title="Copy Invite Code"
+          >
+            <Copy className="w-4 h-4" />
+          </button>
+        </div>
       </header>
 
       {/* MAIN CONTENT BY TAB */}
@@ -663,7 +673,6 @@ export default function App() {
         {/* === TAB 2: SOCIAL FEED === */}
         {activeTab === 'feed' && (
           <div className="space-y-4">
-            {/* Post Composer */}
             <form onSubmit={handleCreatePost} className="bg-[#121215] p-4 rounded-3xl border border-zinc-800 space-y-3">
               <textarea
                 rows={2}
@@ -689,7 +698,6 @@ export default function App() {
               </div>
             </form>
 
-            {/* Posts List */}
             {posts.map((post) => {
               const liked = post.post_likes?.some((l: any) => l.user_id === session.user.id);
               return (
@@ -729,7 +737,6 @@ export default function App() {
                     <img src={post.image_url} alt="Workout" className="w-full max-h-80 object-cover rounded-2xl border border-zinc-800" />
                   )}
 
-                  {/* Likes & Comments Bar */}
                   <div className="flex items-center gap-4 pt-1 border-t border-zinc-800/80">
                     <button onClick={() => handleToggleLike(post)} className={`flex items-center gap-1.5 text-xs font-bold ${liked ? 'text-[#B8FF00]' : 'text-zinc-400'}`}>
                       <Heart className={`w-4 h-4 ${liked ? 'fill-[#B8FF00]' : ''}`} /> {post.post_likes?.length || 0} Kudos
@@ -739,7 +746,6 @@ export default function App() {
                     </span>
                   </div>
 
-                  {/* Comments */}
                   {post.comments?.length > 0 && (
                     <div className="space-y-1.5 bg-zinc-900/70 p-2.5 rounded-xl">
                       {post.comments.map((c: any) => (
@@ -777,7 +783,7 @@ export default function App() {
                 <div>
                   <h2 className="font-black text-lg">Workout Logger</h2>
                   <p className="text-xs text-zinc-400">
-                    Timer: {Math.floor(secondsElapsed / 60)}m {secondsElapsed % 60}s
+                    Session Time: {Math.floor(secondsElapsed / 60)}m {secondsElapsed % 60}s
                   </p>
                 </div>
                 <button
@@ -805,13 +811,28 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Exercise Library Search */}
-              <div className="space-y-2">
+              {/* Full-Screen Library & Form Guide Button + Quick Search */}
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsLibraryOpen(true)}
+                  className="w-full flex items-center justify-between bg-[#B8FF00]/10 hover:bg-[#B8FF00]/15 border border-[#B8FF00]/40 px-4 py-3 rounded-2xl text-left transition"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <BookOpen className="w-4 h-4 text-[#B8FF00]" />
+                    <div>
+                      <p className="text-xs font-black text-[#B8FF00] uppercase">Browse Full Exercise Library & Form Guides</p>
+                      <p className="text-[11px] text-zinc-400">Filter by muscle, read execution cues & swaps, or tap + ADD</p>
+                    </div>
+                  </div>
+                  <span className="text-xs font-black text-[#B8FF00]">OPEN →</span>
+                </button>
+
                 <div className="relative">
                   <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-3" />
                   <input
                     type="text"
-                    placeholder="Search exercises (Bench, Squat, Pull-Ups...)"
+                    placeholder="Quick-add exercise (Bench, RDL, Incline Curl...)"
                     value={exerciseSearch}
                     onChange={(e) => setExerciseSearch(e.target.value)}
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 py-2.5 text-xs outline-none focus:border-[#B8FF00]"
@@ -820,8 +841,10 @@ export default function App() {
                 <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
                   {EXERCISE_LIBRARY.filter((ex) => ex.name.toLowerCase().includes(exerciseSearch.toLowerCase())).map((ex) => (
                     <button
-                      key={ex.name}
-                      onClick={() => setExercises([...exercises, { name: ex.name, sets: [{ weight: 20, reps: 10 }] }])}
+                      key={ex.id}
+                      onClick={() =>
+                        setExercises([...exercises, { name: ex.name, sets: [{ weight: 20, reps: 10, done: false }] }])
+                      }
                       className="text-xs bg-zinc-900 hover:border-[#B8FF00] border border-zinc-800 px-3 py-1.5 rounded-xl flex items-center gap-1"
                     >
                       <Plus className="w-3 h-3 text-[#B8FF00]" /> {ex.name}
@@ -830,21 +853,33 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Logged Exercises & Sets */}
+              {/* Logged Exercises & Sets (with Auto Rest Timer check-off) */}
               {exercises.map((ex, exIdx) => (
-                <div key={exIdx} className="bg-zinc-900 p-3.5 rounded-2xl border border-zinc-800 space-y-2">
+                <div key={exIdx} className="bg-zinc-900 p-3.5 rounded-2xl border border-zinc-800 space-y-2.5">
                   <div className="flex justify-between items-center">
                     <p className="text-sm font-bold text-[#B8FF00]">{ex.name}</p>
-                    <button
-                      onClick={() => {
-                        const updated = [...exercises];
-                        updated[exIdx].sets.push({ weight: 20, reps: 10 });
-                        setExercises(updated);
-                      }}
-                      className="text-[11px] font-bold bg-zinc-800 px-2.5 py-1 rounded-lg"
-                    >
-                      + Set
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => triggerRestForExercise(ex.name)}
+                        className="text-[11px] font-bold bg-zinc-800 text-[#B8FF00] px-2 py-1 rounded-lg flex items-center gap-1"
+                        title="Start Smart Rest Timer"
+                      >
+                        <Timer className="w-3 h-3" /> Rest
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = [...exercises];
+                          const lastSet = updated[exIdx].sets[updated[exIdx].sets.length - 1] || { weight: 20, reps: 10 };
+                          updated[exIdx].sets.push({ weight: lastSet.weight, reps: lastSet.reps, done: false });
+                          setExercises(updated);
+                        }}
+                        className="text-[11px] font-bold bg-zinc-800 px-2.5 py-1 rounded-lg"
+                      >
+                        + Set
+                      </button>
+                    </div>
                   </div>
                   {ex.sets.map((s, sIdx) => (
                     <div key={sIdx} className="flex items-center gap-2 text-xs">
@@ -857,7 +892,7 @@ export default function App() {
                           updated[exIdx].sets[sIdx].weight = Number(e.target.value);
                           setExercises(updated);
                         }}
-                        className="w-20 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-center"
+                        className="w-16 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-center"
                       />
                       <span className="text-zinc-500">kg ×</span>
                       <input
@@ -868,9 +903,29 @@ export default function App() {
                           updated[exIdx].sets[sIdx].reps = Number(e.target.value);
                           setExercises(updated);
                         }}
-                        className="w-16 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-center"
+                        className="w-14 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-center"
                       />
-                      <span className="text-zinc-500">reps</span>
+                      <span className="text-zinc-500 flex-1">reps</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = [...exercises];
+                          const nextDone = !updated[exIdx].sets[sIdx].done;
+                          updated[exIdx].sets[sIdx].done = nextDone;
+                          setExercises(updated);
+                          if (nextDone) {
+                            triggerRestForExercise(ex.name);
+                          }
+                        }}
+                        className={`p-1.5 rounded-lg border transition ${
+                          s.done
+                            ? 'bg-[#B8FF00] border-[#B8FF00] text-black'
+                            : 'bg-zinc-950 border-zinc-700 text-zinc-400 hover:border-[#B8FF00]'
+                        }`}
+                        title="Complete Set & Start Rest Timer"
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -936,7 +991,6 @@ export default function App() {
               ))}
             </div>
 
-            {/* Group Challenges */}
             <div className="bg-[#121215] p-5 rounded-3xl border border-zinc-800 space-y-3">
               <h3 className="font-black text-base flex items-center gap-2">
                 <Award className="w-5 h-5 text-[#B8FF00]" /> Active Challenges
@@ -1013,6 +1067,27 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* FLOATING SMART REST TIMER PILL */}
+      <SmartRestTimerPill
+        triggerSeconds={restTrigger.sec}
+        triggerKey={restTrigger.key}
+        exerciseLabel={restTrigger.label}
+      />
+
+      {/* FULL-SCREEN EXERCISE LIBRARY & FORM GUIDE MODAL */}
+      <ExerciseLibraryModal
+        isOpen={isLibraryOpen}
+        onClose={() => setIsLibraryOpen(false)}
+        onSelectExercise={(ex: ExerciseItem) => {
+          setExercises((prev) => [
+            ...prev,
+            { name: ex.name, sets: [{ weight: 20, reps: 10, done: false }] },
+          ]);
+          setActiveTab('workout');
+          showToast(`Added ${ex.name} to workout!`);
+        }}
+      />
 
       {/* BOTTOM NAVIGATION BAR */}
       <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-lg bg-[#09090B]/95 backdrop-blur-md border-t border-zinc-900 px-2 py-2 flex justify-around z-40">
