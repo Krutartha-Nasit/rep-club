@@ -503,15 +503,22 @@ export default function App() {
     }
 
     if (exercises.length > 0) {
-      const rows = exercises.flatMap((ex) =>
-        ex.sets.map((s, idx) => ({
+      const rows = exercises.flatMap((ex) => {
+        const libMatch = EXERCISE_LIBRARY.find(
+          (item) => item.name.toLowerCase() === ex.name.toLowerCase()
+        );
+        const muscleGroup = libMatch?.muscle || workoutType || 'Core';
+
+        return ex.sets.map((s, idx) => ({
           workout_id: workout.id,
           exercise_name: ex.name,
+          muscle_group: muscleGroup,
           set_number: idx + 1,
           reps: Number(s.reps) || 0,
           weight: Number(s.weight) || 0,
-        }))
-      );
+        }));
+      });
+
       const { error: setsErr } = await supabase.from('workout_exercises').insert(rows);
       if (setsErr) {
         console.error('Sets insert failed:', setsErr);
@@ -752,8 +759,8 @@ export default function App() {
 
           {authMode === 'signup' && (
             <>
-              <input type="text" placeholder="Display Name (e.g. Krutartha)" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
-              <input type="text" placeholder="Username (e.g. krutartha)" value={username} onChange={(e) => setUsername(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
+              <input type="text" placeholder="Display Name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
+              <input type="text" placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
             </>
           )}
 
@@ -811,7 +818,7 @@ export default function App() {
       const libMatch = EXERCISE_LIBRARY.find(
         (item) => item.name.toLowerCase() === (we.exercise_name || '').toLowerCase()
       );
-      const muscle = libMatch?.muscle || 'Core';
+      const muscle = we.muscle_group || libMatch?.muscle || 'Core';
       muscleSets7d[muscle] = (muscleSets7d[muscle] || 0) + 1;
     });
   });
@@ -915,8 +922,8 @@ export default function App() {
                 }}
                 className="bg-[#111114] hover:border-[#B8FF00]/40 border border-white/10 p-3 rounded-2xl text-left active:scale-[0.97] transition"
               >
-                <p className="text-[10px] font-black uppercase text-sky-400">Nutrition &amp; Runs</p>
-                <p className="text-xs font-bold text-white truncate mt-0.5">Log Macros / Zone 2</p>
+                <p className="text-[10px] font-black uppercase text-sky-400">Fuel &amp; Cardio</p>
+                <p className="text-xs font-bold text-white truncate mt-0.5">Macros, Micros &amp; Runs</p>
               </button>
               {[...savedRoutines, ...BUILTIN_TEMPLATES].slice(0, 1).map((tpl) => (
                 <button
