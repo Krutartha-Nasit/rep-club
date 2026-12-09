@@ -284,12 +284,16 @@ export default function App() {
       .gte('completed_at', startOfDay.toISOString());
     setCheckedInTodayIds(new Set((todayWorkouts || []).map((w: any) => w.user_id)));
 
-    const { data: feedData } = await supabase
+    const { data: feedData, error: feedErr } = await supabase
       .from('posts')
-      .select('*, profiles(username, display_name, avatar_url), post_likes(user_id), comments(id, content, created_at, profiles(username))')
+      .select('*, profiles:user_id(username, display_name, avatar_url), post_likes(user_id), comments(id, content, created_at, user_id)')
       .eq('group_id', clubId)
       .order('created_at', { ascending: false })
       .limit(30);
+    if (feedErr) {
+      console.error('Feed load error:', feedErr);
+      showToast(`Feed error: ${feedErr.message}`);
+    }
     setPosts(feedData || []);
 
     const { data: hist } = await supabase
@@ -762,13 +766,15 @@ export default function App() {
       const ext = postImageFile.name.split('.').pop();
       const filePath = `${session.user.id}/${Date.now()}.${ext}`;
       const { error: uploadErr } = await supabase.storage.from('workout-media').upload(filePath, postImageFile);
-      if (!uploadErr) {
+      if (uploadErr) {
+        showToast(`Photo upload failed: ${uploadErr.message}`);
+      } else {
         const { data } = supabase.storage.from('workout-media').getPublicUrl(filePath);
         imageUrl = data.publicUrl;
       }
     }
 
-    await supabase.from('posts').insert({
+    const { error: postErr } = await supabase.from('posts').insert({
       group_id: activeClub.id,
       user_id: session.user.id,
       post_type: imageUrl ? 'photo' : 'update',
@@ -776,10 +782,17 @@ export default function App() {
       image_url: imageUrl,
     });
 
+    if (postErr) {
+      setUploadingPost(false);
+      showToast(`Post failed: ${postErr.message}`);
+      return;
+    }
+
     triggerHaptic(25);
     setNewPostText('');
     setPostImageFile(null);
     setUploadingPost(false);
+    showToast('Posted to club feed!');
     await loadClubData(activeClub.id, session.user.id);
   };
 
@@ -1208,15 +1221,20 @@ export default function App() {
                   </div>
 
                   {post.comments?.length > 0 && (
-                    <div className="space-y-1.5 bg-zinc-900/70 p-2.5 rounded-xl">
-                      {post.comments.map((c: any) => (
-                        <p key={c.id} className="text-xs">
-                          <span className="font-bold text-zinc-200">@{c.profiles?.username}: </span>
-                          <span className="text-zinc-300">{c.content}</span>
-                        </p>
-                      ))}
-                    </div>
-                  )}
+                 <div className="space-y-1.5 bg-zinc-900/70 p-2.5 rounded-xl">
+                   {post.comments.map((c: any) => {
+                     const commenter = clubMembers.find((m) => m.id === c.user_id);
+                     return (
+                       <p key={c.id} className="text-xs">
+                         <span className="font-bold text-zinc-200">
+                           @{commenter?.username || 'member'}:{' '}
+                         </span>
+                         <span className="text-zinc-300">{c.content}</span>
+                       </p>
+                     );
+                   })}
+                 </div>
+               )}
 
                   <div className="flex gap-2">
                     <input
