@@ -286,7 +286,7 @@ export default function App() {
 
     const { data: feedData, error: feedErr } = await supabase
       .from('posts')
-      .select('*, profiles:user_id(username, display_name, avatar_url), post_likes(user_id), comments(id, content, created_at, user_id)')
+      .select('*, profiles!posts_user_id_fkey(username, display_name, avatar_url), post_likes(user_id), comments(id, content, created_at, user_id)')
       .eq('group_id', clubId)
       .order('created_at', { ascending: false })
       .limit(30);
