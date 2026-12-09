@@ -5,7 +5,7 @@ import {
   Heart, MessageSquare, Send, Trash2, Camera, Zap, Shield,
   Award, Play, Square, LogOut, Copy, Search, BookOpen, Timer,
   Bookmark, FolderOpen, ChevronDown, ChevronUp, Sparkles, RotateCcw,
-  Crown, Info, Utensils
+  Crown, Info, Utensils, Share2
 } from 'lucide-react';
 import { ExerciseLibraryModal, SmartRestTimerPill } from './components/ExerciseTools';
 import {
@@ -17,6 +17,12 @@ import {
   type CelebrationData,
 } from './components/VisualWidgets';
 import { FuelAndRunTab, type CardioEntry } from './components/FuelAndRunTab';
+import {
+  CrewDuelsSection,
+  WorkoutFlexReceiptModal,
+  type DuelRecord,
+  type FlexReceiptData,
+} from './components/Phase3Features';
 import { EXERCISE_LIBRARY, type ExerciseItem } from './data/exercises';
 
 interface Profile {
@@ -137,6 +143,9 @@ export default function App() {
   const [workoutNotes, setWorkoutNotes] = useState('');
   const [savingWorkout, setSavingWorkout] = useState(false);
   const [workoutHistory, setWorkoutHistory] = useState<any[]>([]);
+  const [clubWorkouts, setClubWorkouts] = useState<any[]>([]);
+  const [clubDuels, setClubDuels] = useState<DuelRecord[]>([]);
+  const [flexReceipt, setFlexReceipt] = useState<FlexReceiptData | null>(null);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [inlineGuideEx, setInlineGuideEx] = useState<string | null>(null);
   const [lastLiftMap, setLastLiftMap] = useState<Record<string, { weight: number; reps: number; e1rm: number }>>({});
@@ -291,6 +300,24 @@ export default function App() {
       .limit(25);
     setWorkoutHistory(hist || []);
 
+    // Load all club workouts from last 14 days for live 1v1 Duel scoring
+    const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+    const { data: allClubW } = await supabase
+      .from('workouts')
+      .select('*, workout_exercises(*)')
+      .eq('group_id', clubId)
+      .gte('completed_at', fourteenDaysAgo);
+    setClubWorkouts(allClubW || []);
+
+    // Load 1v1 Crew Duels
+    const { data: duelsData } = await supabase
+      .from('club_duels')
+      .select('*')
+      .eq('group_id', clubId)
+      .order('created_at', { ascending: false })
+      .limit(12);
+    setClubDuels((duelsData as DuelRecord[]) || []);
+
     const liftLookup: Record<string, { weight: number; reps: number; e1rm: number }> = {};
     (hist || []).forEach((w: any) => {
       (w.workout_exercises || []).forEach((we: any) => {
@@ -336,6 +363,9 @@ export default function App() {
         loadClubData(activeClub.id, session.user.id);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, () => {
+        loadClubData(activeClub.id, session.user.id);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'club_duels', filter: `group_id=eq.${activeClub.id}` }, () => {
         loadClubData(activeClub.id, session.user.id);
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'friend_nudges', filter: `receiver_id=eq.${session.user.id}` }, (payload) => {
@@ -423,6 +453,58 @@ export default function App() {
       setNudgedToday(new Set(nudgedToday).add(friend.id));
       showToast(`Sent accountability nudge to ${friend.display_name}!`);
     }
+  };
+
+  const handleCreateDuel = async (opponentId: string, metric: 'volume' | 'workouts' | 'sets') => {
+    if (!activeClub || !session) return;
+    triggerHaptic(35);
+    const startsAt = new Date();
+    const endsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const { error } = await supabase.from('club_duels').insert({
+      group_id: activeClub.id,
+      challenger_id: session.user.id,
+      opponent_id: opponentId,
+      metric,
+      xp_stake: 150,
+      starts_at: startsAt.toISOString(),
+      ends_at: endsAt.toISOString(),
+    });
+    if (error) {
+      showToast(`Duel error: ${error.message}`);
+      return;
+    }
+    const opName = clubMembers.find((m) => m.id === opponentId)?.display_name || 'teammate';
+    await supabase.from('posts').insert({
+      group_id: activeClub.id,
+      user_id: session.user.id,
+      post_type: 'update',
+      content: `⚔️ ${profile?.display_name || 'Member'} challenged ${opName} to a 7-Day 1v1 Duel (${metric.toUpperCase()}) for +150 XP!`,
+    });
+    showToast(`1v1 Duel started vs ${opName}!`);
+    await loadClubData(activeClub.id, session.user.id);
+  };
+
+  const handleClaimDuelWin = async (duel: DuelRecord) => {
+    if (!activeClub || !session || !profile) return;
+    triggerHaptic([50, 40, 100]);
+    await supabase
+      .from('club_duels')
+      .update({ winner_claimed_by: session.user.id })
+      .eq('id', duel.id);
+
+    await supabase
+      .from('profiles')
+      .update({ xp: (profile.xp || 0) + duel.xp_stake })
+      .eq('id', session.user.id);
+
+    setCelebration({
+      type: 'workout',
+      badgeText: `+${duel.xp_stake} DUEL XP`,
+      title: '1v1 Duel Victory!',
+      subtitle: `You outworked your rival over 7 days and claimed +${duel.xp_stake} XP!`,
+      accentColor: '#B8FF00',
+    });
+    await loadUserAndClubs(session.user.id);
   };
 
   const handleSaveAsRoutine = () => {
@@ -561,6 +643,20 @@ export default function App() {
       })
       .eq('id', session.user.id);
 
+    // Prepare shareable Flex Receipt snapshot before clearing state
+    const receiptExercises = exercises.map((ex) => {
+      const best = ex.sets.reduce(
+        (top, s) => ((s.weight || 0) >= (top.weight || 0) ? s : top),
+        ex.sets[0] || { weight: 0, reps: 0 }
+      );
+      return {
+        name: ex.name,
+        setCount: ex.sets.length,
+        bestSet: `${best.weight}kg × ${best.reps}`,
+      };
+    });
+    const sessionTotalSets = exercises.reduce((sum, ex) => sum + ex.sets.length, 0);
+
     triggerHaptic([50, 40, 100]);
     setSavingWorkout(false);
     setWorkoutActive(false);
@@ -578,6 +674,22 @@ export default function App() {
         : `${finalTitle} (${mins} mins) posted to ${activeClub.name}. Your streak is alive.`,
       accentColor: promoted ? nextRankObj.color : '#B8FF00',
     });
+
+    if (receiptExercises.length > 0) {
+      setFlexReceipt({
+        athleteName: profile?.display_name || 'Athlete',
+        username: profile?.username || 'member',
+        xp: newXp,
+        clubName: activeClub.name,
+        inviteCode: activeClub.invite_code,
+        workoutTitle: finalTitle,
+        dateStr: new Date().toLocaleDateString(),
+        durationMins: mins,
+        totalVolumeKg: Math.round(totalVolumeKg),
+        totalSets: sessionTotalSets,
+        exercises: receiptExercises,
+      });
+    }
 
     await loadUserAndClubs(session.user.id);
     setActiveTab('feed');
@@ -925,19 +1037,18 @@ export default function App() {
                 <p className="text-[10px] font-black uppercase text-sky-400">Fuel &amp; Cardio</p>
                 <p className="text-xs font-bold text-white truncate mt-0.5">Macros, Micros &amp; Runs</p>
               </button>
-              {[...savedRoutines, ...BUILTIN_TEMPLATES].slice(0, 1).map((tpl) => (
-                <button
-                  key={tpl.id}
-                  onClick={() => {
-                    handleLoadRoutine(tpl);
-                    setActiveTab('workout');
-                  }}
-                  className="bg-[#111114] hover:border-[#B8FF00]/40 border border-white/10 p-3 rounded-2xl text-left active:scale-[0.97] transition"
-                >
-                  <p className="text-[10px] font-black uppercase text-[#B8FF00]">1-Tap Routine</p>
-                  <p className="text-xs font-bold text-white truncate mt-0.5">{tpl.name}</p>
-                </button>
-              ))}
+              <button
+                onClick={() => {
+                  triggerHaptic(20);
+                  setActiveTab('ranks');
+                }}
+                className="bg-[#111114] hover:border-[#B8FF00]/40 border border-white/10 p-3 rounded-2xl text-left active:scale-[0.97] transition"
+              >
+                <p className="text-[10px] font-black uppercase text-[#B8FF00]">1v1 Crew Duels</p>
+                <p className="text-xs font-bold text-white truncate mt-0.5">
+                  {clubDuels.filter((d) => !d.winner_claimed_by).length} Active Battles
+                </p>
+              </button>
             </div>
 
             <MuscleHeatmapCard muscleSets={muscleSets7d} />
@@ -1526,7 +1637,7 @@ export default function App() {
 
             <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-2.5">
               <h3 className="text-xs font-black uppercase tracking-wider text-zinc-400">
-                Past Workouts (Tap to Inspect or Repeat)
+                Past Workouts (Tap to Inspect, Repeat, or Share)
               </h3>
               {workoutHistory.length === 0 ? (
                 <p className="text-xs text-zinc-500">No workouts logged yet.</p>
@@ -1534,9 +1645,11 @@ export default function App() {
                 workoutHistory.map((w) => {
                   const isOpen = expandedHistoryId === w.id;
                   const grouped: Record<string, { weight: number; reps: number }[]> = {};
+                  let sessionVol = 0;
                   (w.workout_exercises || []).forEach((we: any) => {
                     if (!grouped[we.exercise_name]) grouped[we.exercise_name] = [];
                     grouped[we.exercise_name].push({ weight: we.weight, reps: we.reps });
+                    sessionVol += (Number(we.weight) || 0) * (Number(we.reps) || 0);
                   });
 
                   return (
@@ -1585,28 +1698,62 @@ export default function App() {
                           )}
 
                           {Object.keys(grouped).length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                triggerHaptic(25);
-                                setWorkoutTitle(w.title || w.workout_type);
-                                setExercises(
-                                  Object.entries(grouped).map(([exName, sets]) => ({
-                                    name: exName,
-                                    sets: sets.map((s) => ({
-                                      weight: s.weight,
-                                      reps: s.reps,
-                                      done: false,
-                                    })),
-                                  }))
-                                );
-                                setWorkoutActive(true);
-                                showToast(`Loaded "${w.title || w.workout_type}" into active tracker!`);
-                              }}
-                              className="w-full mt-2 flex items-center justify-center gap-1.5 bg-[#B8FF00]/15 border border-[#B8FF00]/40 text-[#B8FF00] font-black py-2 rounded-xl text-xs active:scale-95 transition"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" /> REPEAT THIS WORKOUT
-                            </button>
+                            <div className="grid grid-cols-2 gap-2 mt-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  triggerHaptic(25);
+                                  setWorkoutTitle(w.title || w.workout_type);
+                                  setExercises(
+                                    Object.entries(grouped).map(([exName, sets]) => ({
+                                      name: exName,
+                                      sets: sets.map((s) => ({
+                                        weight: s.weight,
+                                        reps: s.reps,
+                                        done: false,
+                                      })),
+                                    }))
+                                  );
+                                  setWorkoutActive(true);
+                                  showToast(`Loaded "${w.title || w.workout_type}" into active tracker!`);
+                                }}
+                                className="flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-white font-black py-2 rounded-xl text-xs active:scale-95 transition"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" /> REPEAT
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  triggerHaptic(25);
+                                  setFlexReceipt({
+                                    athleteName: profile?.display_name || 'Athlete',
+                                    username: profile?.username || 'member',
+                                    xp: profile?.xp || 0,
+                                    clubName: activeClub.name,
+                                    inviteCode: activeClub.invite_code,
+                                    workoutTitle: w.title || w.workout_type,
+                                    dateStr: new Date(w.completed_at).toLocaleDateString(),
+                                    durationMins: w.duration_minutes || 45,
+                                    totalVolumeKg: Math.round(sessionVol),
+                                    totalSets: (w.workout_exercises || []).length,
+                                    exercises: Object.entries(grouped).map(([exName, sets]) => {
+                                      const best = sets.reduce(
+                                        (top, s) => ((s.weight || 0) >= (top.weight || 0) ? s : top),
+                                        sets[0]
+                                      );
+                                      return {
+                                        name: exName,
+                                        setCount: sets.length,
+                                        bestSet: `${best.weight}kg × ${best.reps}`,
+                                      };
+                                    }),
+                                  });
+                                }}
+                                className="flex items-center justify-center gap-1.5 bg-[#B8FF00]/15 border border-[#B8FF00]/40 text-[#B8FF00] font-black py-2 rounded-xl text-xs active:scale-95 transition"
+                              >
+                                <Share2 className="w-3.5 h-3.5" /> FLEX CARD
+                              </button>
+                            </div>
                           )}
                         </div>
                       )}
@@ -1627,9 +1774,19 @@ export default function App() {
           />
         )}
 
-        {/* === TAB 5: LEADERBOARD & CHALLENGES === */}
+        {/* === TAB 5: LEADERBOARD, 1v1 DUELS & CHALLENGES === */}
         {activeTab === 'ranks' && (
           <div className="space-y-5">
+            {/* 1v1 CREW DUELS ARENA */}
+            <CrewDuelsSection
+              duels={clubDuels}
+              members={clubMembers}
+              currentUserId={session.user.id}
+              clubWorkouts={clubWorkouts}
+              onCreateDuel={handleCreateDuel}
+              onClaimDuelWin={handleClaimDuelWin}
+            />
+
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-3">
               <h2 className="font-black text-base flex items-center gap-2">
                 <Trophy className="w-5 h-5 text-[#B8FF00]" /> Club Divisions & XP
@@ -1760,6 +1917,13 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* SHAREABLE WORKOUT RECEIPT PNG FLEX MODAL */}
+      <WorkoutFlexReceiptModal
+        data={flexReceipt}
+        onClose={() => setFlexReceipt(null)}
+        onToast={showToast}
+      />
 
       {/* KINETIC PR & RANK-UP CELEBRATION MODAL */}
       <CelebrationOverlay data={celebration} onClose={() => setCelebration(null)} />
