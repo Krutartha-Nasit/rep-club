@@ -479,13 +479,14 @@ export default function App() {
     const nextRankObj = getRankForXp(prevXp + 50).current;
     const promoted = nextRankObj.name !== prevRank;
 
-    // 1. Insert Workout with required title column & check error explicitly
+    // 1. Insert Workout with required title & split_type columns & check error explicitly
     const { data: workout, error: workoutErr } = await supabase
       .from('workouts')
       .insert({
         user_id: session.user.id,
         group_id: activeClub.id,
         title: finalTitle,
+        split_type: workoutType,
         workout_type: finalTitle,
         duration_minutes: mins,
         notes: workoutNotes,
