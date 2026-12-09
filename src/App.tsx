@@ -4,9 +4,11 @@ import {
   Flame, Trophy, Dumbbell, Users, User, Bell, Plus, Check,
   Heart, MessageSquare, Send, Trash2, Camera, Zap, Shield,
   Award, Play, Square, LogOut, Copy, Search, BookOpen, Timer,
-  Bookmark, FolderOpen, ChevronDown, ChevronUp, Sparkles, RotateCcw
+  Bookmark, FolderOpen, ChevronDown, ChevronUp, Sparkles, RotateCcw,
+  Crown, Info
 } from 'lucide-react';
 import { ExerciseLibraryModal, SmartRestTimerPill } from './components/ExerciseTools';
+import { RankHeroBanner, MuscleHeatmapCard, getRankForXp } from './components/VisualWidgets';
 import { EXERCISE_LIBRARY, type ExerciseItem } from './data/exercises';
 
 // --- TYPES ---
@@ -45,6 +47,43 @@ interface SavedRoutine {
 
 const ROUTINES_STORAGE_KEY = 'rep_club_saved_routines_v1';
 
+// Built-in 1-Tap Starter Templates so the tracker feels intuitive immediately
+const BUILTIN_TEMPLATES: SavedRoutine[] = [
+  {
+    id: 'tpl-push',
+    name: 'Push Power (Chest / Shoulders / Tris)',
+    split: 'Push',
+    exercises: [
+      { name: 'Barbell Bench Press', sets: [{ weight: 40, reps: 8 }, { weight: 40, reps: 8 }, { weight: 40, reps: 8 }] },
+      { name: 'Incline Dumbbell Press', sets: [{ weight: 15, reps: 10 }, { weight: 15, reps: 10 }, { weight: 15, reps: 10 }] },
+      { name: 'Dumbbell Lateral Raise', sets: [{ weight: 7.5, reps: 15 }, { weight: 7.5, reps: 15 }, { weight: 7.5, reps: 15 }] },
+      { name: 'Cable Tricep Pushdown (Rope or Straight Bar)', sets: [{ weight: 20, reps: 12 }, { weight: 20, reps: 12 }, { weight: 20, reps: 12 }] },
+    ],
+  },
+  {
+    id: 'tpl-pull',
+    name: 'Pull Density (Back / Rear Delts / Bis)',
+    split: 'Pull',
+    exercises: [
+      { name: 'Wide-Grip Lat Pulldown', sets: [{ weight: 45, reps: 10 }, { weight: 45, reps: 10 }, { weight: 45, reps: 10 }] },
+      { name: 'Chest-Supported Dumbbell / Machine Row', sets: [{ weight: 17.5, reps: 10 }, { weight: 17.5, reps: 10 }, { weight: 17.5, reps: 10 }] },
+      { name: 'Reverse Cable / Pec Deck Rear Delt Fly', sets: [{ weight: 15, reps: 15 }, { weight: 15, reps: 15 }] },
+      { name: 'Incline Dumbbell Curl', sets: [{ weight: 10, reps: 12 }, { weight: 10, reps: 12 }, { weight: 10, reps: 12 }] },
+    ],
+  },
+  {
+    id: 'tpl-legs',
+    name: 'Leg & Core Foundation',
+    split: 'Legs',
+    exercises: [
+      { name: 'Barbell Back Squat', sets: [{ weight: 50, reps: 8 }, { weight: 50, reps: 8 }, { weight: 50, reps: 8 }] },
+      { name: 'Romanian Deadlift (RDL)', sets: [{ weight: 40, reps: 10 }, { weight: 40, reps: 10 }, { weight: 40, reps: 10 }] },
+      { name: 'Seated Leg Extension', sets: [{ weight: 30, reps: 12 }, { weight: 30, reps: 12 }] },
+      { name: 'Hanging Leg / Knee Raise', sets: [{ weight: 0, reps: 12 }, { weight: 0, reps: 12 }, { weight: 0, reps: 12 }] },
+    ],
+  },
+];
+
 export default function App() {
   // Auth & Core State
   const [session, setSession] = useState<any>(null);
@@ -79,7 +118,7 @@ export default function App() {
 
   // Workout Tracker State
   const [workoutActive, setWorkoutActive] = useState(false);
-  const [workoutTitle, setWorkoutTitle] = useState('Push Day');
+  const [workoutTitle, setWorkoutTitle] = useState('Push Power');
   const [workoutType, setWorkoutType] = useState('Push');
   const [secondsElapsed, setSecondsElapsed] = useState(0);
   const [exercises, setExercises] = useState<ActiveExercise[]>([]);
@@ -88,7 +127,8 @@ export default function App() {
   const [savingWorkout, setSavingWorkout] = useState(false);
   const [workoutHistory, setWorkoutHistory] = useState<any[]>([]);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
-  const [lastLiftMap, setLastLiftMap] = useState<Record<string, { weight: number; reps: number }>>({});
+  const [inlineGuideEx, setInlineGuideEx] = useState<string | null>(null);
+  const [lastLiftMap, setLastLiftMap] = useState<Record<string, { weight: number; reps: number; e1rm: number }>>({});
 
   // Saved Routines State
   const [savedRoutines, setSavedRoutines] = useState<SavedRoutine[]>(() => {
@@ -236,22 +276,28 @@ export default function App() {
       .limit(30);
     setPosts(feedData || []);
 
-    // Load workout history WITH logged exercises & sets
     const { data: hist } = await supabase
       .from('workouts')
       .select('*, workout_exercises(*)')
       .eq('user_id', userId)
       .order('completed_at', { ascending: false })
-      .limit(20);
+      .limit(25);
     setWorkoutHistory(hist || []);
 
-    // Build Previous Lift lookup map
-    const liftLookup: Record<string, { weight: number; reps: number }> = {};
+    // Build Previous Lift & Best e1RM map for PR detection
+    const liftLookup: Record<string, { weight: number; reps: number; e1rm: number }> = {};
     (hist || []).forEach((w: any) => {
       (w.workout_exercises || []).forEach((we: any) => {
         const key = (we.exercise_name || '').toLowerCase();
-        if (key && !liftLookup[key]) {
-          liftLookup[key] = { weight: Number(we.weight) || 20, reps: Number(we.reps) || 10 };
+        const wt = Number(we.weight) || 0;
+        const rp = Number(we.reps) || 0;
+        const e1rm = wt * (1 + rp / 30);
+        if (key) {
+          if (!liftLookup[key]) {
+            liftLookup[key] = { weight: wt || 20, reps: rp || 10, e1rm };
+          } else if (e1rm > liftLookup[key].e1rm) {
+            liftLookup[key].e1rm = e1rm;
+          }
         }
       });
     });
@@ -373,7 +419,6 @@ export default function App() {
     }
   };
 
-  // Save current exercises as a reusable routine template
   const handleSaveAsRoutine = () => {
     if (exercises.length === 0) {
       showToast('Add at least one exercise before saving a routine.');
@@ -397,10 +442,17 @@ export default function App() {
     setWorkoutTitle(routine.name);
     setWorkoutType(routine.split);
     setExercises(
-      routine.exercises.map((ex) => ({
-        name: ex.name,
-        sets: ex.sets.map((s) => ({ weight: s.weight, reps: s.reps, done: false })),
-      }))
+      routine.exercises.map((ex) => {
+        const prev = lastLiftMap[ex.name.toLowerCase()];
+        return {
+          name: ex.name,
+          sets: ex.sets.map((s) => ({
+            weight: prev?.weight ?? s.weight,
+            reps: prev?.reps ?? s.reps,
+            done: false,
+          })),
+        };
+      })
     );
     setWorkoutActive(true);
     setShowRoutinesDrawer(false);
@@ -444,7 +496,7 @@ export default function App() {
     setSecondsElapsed(0);
     setExercises([]);
     setWorkoutNotes('');
-    showToast('Workout saved! +50 XP awarded.');
+    showToast('Session saved! +50 XP awarded.');
     await loadUserAndClubs(session.user.id);
     setActiveTab('feed');
   };
@@ -547,7 +599,7 @@ export default function App() {
             <Zap className="w-3.5 h-3.5" /> PRIVATE FITNESS ACCOUNTABILITY
           </div>
           <h1 className="text-4xl font-black tracking-tight">REP CLUB</h1>
-          <p className="text-zinc-400 mt-2 text-sm">No skipping silently. Log workouts, flex PRs, and hold your crew accountable.</p>
+          <p className="text-zinc-400 mt-2 text-sm">Rank up, log lifts, and hold your crew accountable.</p>
         </div>
 
         <form onSubmit={handleAuth} className="space-y-4 bg-[#111114] p-6 rounded-3xl border border-white/10 shadow-2xl">
@@ -562,8 +614,8 @@ export default function App() {
 
           {authMode === 'signup' && (
             <>
-              <input type="text" placeholder="Display Name (e.g. Alex Rivera)" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
-              <input type="text" placeholder="Username (e.g. alexlifts)" value={username} onChange={(e) => setUsername(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
+              <input type="text" placeholder="Display Name (e.g. Krutartha)" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
+              <input type="text" placeholder="Username (e.g. krutartha)" value={username} onChange={(e) => setUsername(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
             </>
           )}
 
@@ -606,13 +658,27 @@ export default function App() {
     );
   }
 
-  // Derived Stats
+  // Derived Stats & 7-Day Muscle Volume Heatmap
   const xp = profile?.xp || 0;
-  const level = Math.floor(xp / 250) + 1;
-  const levelProgressPct = ((xp % 250) / 250) * 100;
+  const rankInfo = getRankForXp(xp);
   const checkedInMembers = clubMembers.filter((m) => checkedInTodayIds.has(m.id));
   const slackingMembers = clubMembers.filter((m) => !checkedInTodayIds.has(m.id));
   const sortedLeaderboard = [...clubMembers].sort((a, b) => (b.xp || 0) - (a.xp || 0));
+
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const recentWorkouts = workoutHistory.filter(
+    (w) => new Date(w.completed_at).getTime() >= sevenDaysAgo
+  );
+  const muscleSets7d: Record<string, number> = {};
+  recentWorkouts.forEach((w: any) => {
+    (w.workout_exercises || []).forEach((we: any) => {
+      const libMatch = EXERCISE_LIBRARY.find(
+        (item) => item.name.toLowerCase() === (we.exercise_name || '').toLowerCase()
+      );
+      const muscle = libMatch?.muscle || 'Core';
+      muscleSets7d[muscle] = (muscleSets7d[muscle] || 0) + 1;
+    });
+  });
 
   // Live Active Workout Stats
   const totalVolumeKg = exercises.reduce(
@@ -628,7 +694,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#070709] text-white pb-28 max-w-lg mx-auto border-x border-white/5 relative">
       {/* Ambient Top Glow */}
-      <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-44 bg-gradient-to-b from-[#B8FF00]/[0.06] to-transparent z-0" />
+      <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-44 bg-gradient-to-b from-[#B8FF00]/[0.07] to-transparent z-0" />
 
       {/* Toast Notification */}
       {toast && (
@@ -641,11 +707,18 @@ export default function App() {
       <header className="sticky top-0 z-30 bg-[#070709]/85 backdrop-blur-xl border-b border-white/10 px-4 py-3 flex items-center justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <span className="font-black tracking-tight text-lg bg-gradient-to-r from-white to-zinc-400 bg-clip-text text-transparent">
+            <span className="font-black tracking-tight text-lg bg-gradient-to-r from-white to-zinc-300 bg-clip-text text-transparent">
               REP CLUB
             </span>
-            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[#B8FF00]/15 text-[#B8FF00] border border-[#B8FF00]/30">
-              LVL {level}
+            <span
+              className="text-[10px] font-black px-2 py-0.5 rounded-full border"
+              style={{
+                color: rankInfo.current.color,
+                borderColor: `${rankInfo.current.color}55`,
+                backgroundColor: `${rankInfo.current.color}18`,
+              }}
+            >
+              {rankInfo.current.name}
             </span>
           </div>
           <p className="text-[11px] text-zinc-400 flex items-center gap-1.5 mt-0.5">
@@ -658,7 +731,6 @@ export default function App() {
           <button
             onClick={() => setIsLibraryOpen(true)}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900/90 border border-white/10 text-xs font-extrabold text-[#B8FF00] hover:border-[#B8FF00]/50 active:scale-95 transition"
-            title="Exercise Guides"
           >
             <BookOpen className="w-3.5 h-3.5" /> Guides
           </button>
@@ -680,81 +752,53 @@ export default function App() {
         {/* === TAB 1: HOME DASHBOARD === */}
         {activeTab === 'home' && (
           <>
-            {/* Hero Stats Card */}
-            <div className="bg-gradient-to-br from-[#16161B] via-[#111115] to-[#0B0B0E] p-5 rounded-3xl border border-white/10 shadow-xl space-y-4">
-              <div className="flex justify-between items-start">
-                <div>
-                  <p className="text-[11px] text-zinc-400 font-bold uppercase tracking-wider">Today's Status</p>
-                  <h2 className="text-xl font-black mt-0.5 tracking-tight">
-                    {checkedInTodayIds.has(session.user.id) ? 'Session Locked In ✅' : 'Ready to Train ⚡'}
-                  </h2>
-                </div>
-                <div className="flex items-center gap-1.5 bg-orange-500/15 border border-orange-500/30 px-3 py-1.5 rounded-2xl text-orange-400 font-black text-sm">
-                  <Flame className="w-4 h-4 fill-orange-400" /> {profile?.current_streak || 0}d
-                </div>
-              </div>
+            {/* Liftoff-Style Rank Emblem & Circular XP Gauge */}
+            <RankHeroBanner
+              xp={xp}
+              streak={profile?.current_streak || 0}
+              workoutsCount={profile?.total_workouts || 0}
+              weeklyGoal={profile?.weekly_goal || 4}
+              weeklyDone={recentWorkouts.length}
+              checkedInToday={checkedInTodayIds.has(session.user.id)}
+            />
 
-              {/* XP Level Progress Bar */}
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-[11px] font-bold">
-                  <span className="text-zinc-400">Level {level} Progress</span>
-                  <span className="text-[#B8FF00]">{xp % 250} / 250 XP</span>
-                </div>
-                <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden border border-white/5">
-                  <div
-                    className="h-full bg-gradient-to-r from-[#9EE600] to-[#B8FF00] rounded-full transition-all duration-500"
-                    style={{ width: `${levelProgressPct}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <div className="bg-zinc-950/70 p-3 rounded-2xl border border-white/5">
-                  <p className="text-[11px] text-zinc-400">Total XP</p>
-                  <p className="text-lg font-black text-[#B8FF00]">{xp}</p>
-                </div>
-                <div className="bg-zinc-950/70 p-3 rounded-2xl border border-white/5">
-                  <p className="text-[11px] text-zinc-400">Workouts</p>
-                  <p className="text-lg font-black">{profile?.total_workouts || 0}</p>
-                </div>
-                <div className="bg-zinc-950/70 p-3 rounded-2xl border border-white/5">
-                  <p className="text-[11px] text-zinc-400">Goal</p>
-                  <p className="text-lg font-black">{profile?.weekly_goal || 4}/wk</p>
-                </div>
-              </div>
-
-              <div className="flex gap-2">
+            {/* Quick-Start Workout Launchpad */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                onClick={() => {
+                  setWorkoutActive(true);
+                  setActiveTab('workout');
+                }}
+                className="col-span-2 bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2 shadow-[0_0_25px_rgba(184,255,0,0.22)] active:scale-[0.99] transition"
+              >
+                <Dumbbell className="w-4 h-4" /> START WORKOUT (+50 XP)
+              </button>
+              {[...savedRoutines, ...BUILTIN_TEMPLATES].slice(0, 2).map((tpl) => (
                 <button
+                  key={tpl.id}
                   onClick={() => {
-                    setWorkoutActive(true);
+                    handleLoadRoutine(tpl);
                     setActiveTab('workout');
                   }}
-                  className="flex-1 bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2 shadow-[0_0_25px_rgba(184,255,0,0.2)] active:scale-[0.99] transition"
+                  className="bg-[#111114] hover:border-[#B8FF00]/40 border border-white/10 p-3 rounded-2xl text-left transition"
                 >
-                  <Dumbbell className="w-4 h-4" /> START WORKOUT
+                  <p className="text-[10px] font-black uppercase text-[#B8FF00]">1-Tap Launch</p>
+                  <p className="text-xs font-bold text-white truncate mt-0.5">{tpl.name}</p>
                 </button>
-                {savedRoutines.length > 0 && (
-                  <button
-                    onClick={() => {
-                      setShowRoutinesDrawer(true);
-                      setActiveTab('workout');
-                    }}
-                    className="px-4 bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-200 font-bold rounded-2xl text-xs flex items-center gap-1.5"
-                  >
-                    <FolderOpen className="w-4 h-4 text-[#B8FF00]" /> Routines ({savedRoutines.length})
-                  </button>
-                )}
-              </div>
+              ))}
             </div>
+
+            {/* Interactive 7-Day Anatomical Muscle Heatmap */}
+            <MuscleHeatmapCard muscleSets={muscleSets7d} />
 
             {/* Accountability Radar */}
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="font-black text-xs uppercase tracking-widest flex items-center gap-2 text-zinc-200">
-                  <Bell className="w-4 h-4 text-[#B8FF00]" /> Accountability Radar
+                  <Bell className="w-4 h-4 text-[#B8FF00]" /> Club Radar
                 </h3>
                 <span className="text-xs font-bold text-zinc-400">
-                  {checkedInMembers.length}/{clubMembers.length} active
+                  {checkedInMembers.length}/{clubMembers.length} active today
                 </span>
               </div>
 
@@ -931,11 +975,11 @@ export default function App() {
           </div>
         )}
 
-        {/* === TAB 3: PRO WORKOUT TRACKER & SAVED ROUTINES === */}
+        {/* === TAB 3: INTUITIVE WORKOUT TRACKER & ROUTINES === */}
         {activeTab === 'workout' && (
           <div className="space-y-4">
-            {/* Live Session Telemetry Strip */}
-            <div className="bg-gradient-to-r from-[#15151A] to-[#101014] p-4 rounded-3xl border border-white/10 space-y-3">
+            {/* Live Session Telemetry Header */}
+            <div className="bg-gradient-to-r from-[#16161C] to-[#101014] p-4 rounded-3xl border border-white/10 space-y-3 shadow-xl">
               <div className="flex items-center justify-between gap-2">
                 <input
                   type="text"
@@ -986,7 +1030,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Routines Bar: Load Saved Routine or Save Current */}
+              {/* Routines Bar: Load Template or Save Current */}
               <div className="flex gap-2 pt-1">
                 <button
                   type="button"
@@ -994,7 +1038,7 @@ export default function App() {
                   className="flex-1 flex items-center justify-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-white/10 py-2.5 rounded-xl text-xs font-extrabold text-zinc-200"
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-[#B8FF00]" />
-                  Saved Routines ({savedRoutines.length})
+                  Routines ({savedRoutines.length + BUILTIN_TEMPLATES.length})
                 </button>
                 <button
                   type="button"
@@ -1002,28 +1046,34 @@ export default function App() {
                   className="flex-1 flex items-center justify-center gap-1.5 bg-[#B8FF00]/15 hover:bg-[#B8FF00]/25 border border-[#B8FF00]/40 py-2.5 rounded-xl text-xs font-extrabold text-[#B8FF00]"
                 >
                   <Bookmark className="w-3.5 h-3.5" />
-                  Save as Routine
+                  Save Routine
                 </button>
               </div>
 
-              {/* Expandable Saved Routines List */}
+              {/* Expandable Saved & Starter Templates List */}
               {showRoutinesDrawer && (
-                <div className="bg-zinc-950 border border-white/10 rounded-2xl p-3 space-y-2">
-                  <p className="text-[11px] font-bold uppercase text-zinc-400">Your Saved Templates</p>
-                  {savedRoutines.length === 0 ? (
-                    <p className="text-xs text-zinc-500 py-2">
-                      No saved routines yet. Build a workout below and tap "Save as Routine" so you can load it in 1 tap next time!
-                    </p>
-                  ) : (
-                    savedRoutines.map((r) => (
+                <div className="bg-zinc-950 border border-white/10 rounded-2xl p-3 space-y-2.5">
+                  <p className="text-[11px] font-black uppercase tracking-wider text-zinc-400">
+                    Your Saved & Starter Routines
+                  </p>
+                  {[...savedRoutines, ...BUILTIN_TEMPLATES].map((r) => {
+                    const isCustomSaved = savedRoutines.some((sr) => sr.id === r.id);
+                    return (
                       <div
                         key={r.id}
                         className="flex items-center justify-between bg-zinc-900/90 p-2.5 rounded-xl border border-white/5"
                       >
                         <div className="pr-2">
-                          <p className="text-xs font-black text-white">{r.name}</p>
-                          <p className="text-[11px] text-zinc-400">
-                            {r.exercises.length} exercises · {r.exercises.map((e) => e.name).join(', ')}
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-xs font-black text-white">{r.name}</p>
+                            {isCustomSaved && (
+                              <span className="rounded bg-[#B8FF00]/15 px-1.5 py-0.5 text-[9px] font-black text-[#B8FF00]">
+                                SAVED
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-zinc-400 line-clamp-1">
+                            {r.exercises.map((e) => e.name).join(' · ')}
                           </p>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -1034,25 +1084,27 @@ export default function App() {
                           >
                             LOAD
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              persistRoutines(savedRoutines.filter((item) => item.id !== r.id));
-                              showToast('Routine deleted');
-                            }}
-                            className="p-1.5 text-zinc-500 hover:text-red-400"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {isCustomSaved && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                persistRoutines(savedRoutines.filter((item) => item.id !== r.id));
+                                showToast('Routine deleted');
+                              }}
+                              className="p-1.5 text-zinc-500 hover:text-red-400"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
-                    ))
-                  )}
+                    );
+                  })}
                 </div>
               )}
             </div>
 
-            {/* Split Selector + Exercise Picker */}
+            {/* Exercise Picker & Form Guides */}
             <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3">
               <div className="flex flex-wrap gap-1.5">
                 {['Push', 'Pull', 'Legs', 'Upper', 'Lower', 'Full Body', 'Cardio'].map((split) => (
@@ -1073,7 +1125,6 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Full-Screen Library & Form Guide Banner */}
               <button
                 type="button"
                 onClick={() => setIsLibraryOpen(true)}
@@ -1082,19 +1133,18 @@ export default function App() {
                 <div className="flex items-center gap-2.5">
                   <BookOpen className="w-4 h-4 text-[#B8FF00]" />
                   <div>
-                    <p className="text-xs font-black text-[#B8FF00] uppercase">Exercise Library & Form Guides</p>
-                    <p className="text-[11px] text-zinc-400">Browse cues, mistakes & equipment swaps</p>
+                    <p className="text-xs font-black text-[#B8FF00] uppercase">Full Exercise Library & Form Guides</p>
+                    <p className="text-[11px] text-zinc-400">Filter by muscle, inspect form cues & swaps</p>
                   </div>
                 </div>
                 <span className="text-xs font-black text-[#B8FF00]">OPEN →</span>
               </button>
 
-              {/* Quick Search + Custom Exercise Creator */}
               <div className="relative">
                 <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-3" />
                 <input
                   type="text"
-                  placeholder="Search or type a custom exercise name..."
+                  placeholder="Search or type a custom exercise..."
                   value={exerciseSearch}
                   onChange={(e) => setExerciseSearch(e.target.value)}
                   className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 py-2.5 text-xs outline-none focus:border-[#B8FF00]"
@@ -1114,7 +1164,7 @@ export default function App() {
                     }}
                     className="w-full flex items-center justify-center gap-1.5 bg-zinc-900 hover:border-[#B8FF00] border border-dashed border-[#B8FF00]/50 text-[#B8FF00] text-xs font-extrabold py-2 rounded-xl"
                   >
-                    <Sparkles className="w-3.5 h-3.5" /> + Create Custom Exercise "{exerciseSearch.trim()}"
+                    <Sparkles className="w-3.5 h-3.5" /> + Create Custom "{exerciseSearch.trim()}"
                   </button>
                 )}
 
@@ -1133,16 +1183,36 @@ export default function App() {
               </div>
             </div>
 
-            {/* Active Exercise Cards */}
+            {/* Active Exercise Cards with Inline Form Cues & Auto PR Crown */}
             {exercises.map((ex, exIdx) => {
               const prevLift = lastLiftMap[ex.name.toLowerCase()];
+              const libEntry = EXERCISE_LIBRARY.find(
+                (item) => item.name.toLowerCase() === ex.name.toLowerCase()
+              );
+              const showGuide = inlineGuideEx === `${exIdx}-${ex.name}`;
+
               return (
                 <div key={exIdx} className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3 shadow-lg">
                   <div className="flex justify-between items-start gap-2">
                     <div>
-                      <p className="text-sm font-black text-[#B8FF00]">{ex.name}</p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-sm font-black text-[#B8FF00]">{ex.name}</p>
+                        {libEntry && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setInlineGuideEx(showGuide ? null : `${exIdx}-${ex.name}`)
+                            }
+                            className="rounded-md bg-zinc-800 px-1.5 py-0.5 text-[10px] font-bold text-zinc-300 hover:text-[#B8FF00] flex items-center gap-0.5"
+                          >
+                            <Info className="w-3 h-3" /> Cues
+                          </button>
+                        )}
+                      </div>
                       <p className="text-[11px] text-zinc-400">
-                        {prevLift ? `PREV BEST: ${prevLift.weight} kg × ${prevLift.reps} reps` : 'First time logging this lift'}
+                        {prevLift
+                          ? `PREV: ${prevLift.weight} kg × ${prevLift.reps} reps`
+                          : 'First time logging this lift'}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -1176,70 +1246,98 @@ export default function App() {
                         type="button"
                         onClick={() => setExercises(exercises.filter((_, i) => i !== exIdx))}
                         className="p-1 text-zinc-500 hover:text-red-400"
-                        title="Remove exercise"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
 
-                  {/* Table Header */}
+                  {/* Inline Quick Form Cues Drawer */}
+                  {showGuide && libEntry && (
+                    <div className="rounded-2xl bg-zinc-950 border border-[#B8FF00]/30 p-3 text-xs space-y-1.5">
+                      <p className="font-black text-[#B8FF00] uppercase text-[10px]">
+                        Form Checklist ({libEntry.muscle})
+                      </p>
+                      <ul className="list-disc pl-4 space-y-1 text-zinc-200">
+                        {libEntry.cues.map((cue, idx) => (
+                          <li key={idx}>{cue}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Set Rows */}
                   <div className="grid grid-cols-12 gap-2 text-[10px] font-bold uppercase text-zinc-500 px-1">
-                    <span className="col-span-2">Set</span>
-                    <span className="col-span-4 text-center">Weight (kg)</span>
-                    <span className="col-span-4 text-center">Reps</span>
-                    <span className="col-span-2 text-right">Done</span>
+                    <span className="col-span-3">Set</span>
+                    <span className="col-span-3 text-center">Kg</span>
+                    <span className="col-span-3 text-center">Reps</span>
+                    <span className="col-span-3 text-right">Done</span>
                   </div>
 
-                  {ex.sets.map((s, sIdx) => (
-                    <div
-                      key={sIdx}
-                      className={`grid grid-cols-12 items-center gap-2 p-1.5 rounded-xl transition ${
-                        s.done ? 'bg-[#B8FF00]/10 border border-[#B8FF00]/30' : 'bg-zinc-900/60'
-                      }`}
-                    >
-                      <span className="col-span-2 text-xs font-black text-zinc-400 pl-1">#{sIdx + 1}</span>
-                      <input
-                        type="number"
-                        value={s.weight}
-                        onChange={(e) => {
-                          const updated = [...exercises];
-                          updated[exIdx].sets[sIdx].weight = Number(e.target.value);
-                          setExercises(updated);
-                        }}
-                        className="col-span-4 bg-zinc-950 border border-zinc-800 rounded-lg py-1.5 text-center text-xs font-bold"
-                      />
-                      <input
-                        type="number"
-                        value={s.reps}
-                        onChange={(e) => {
-                          const updated = [...exercises];
-                          updated[exIdx].sets[sIdx].reps = Number(e.target.value);
-                          setExercises(updated);
-                        }}
-                        className="col-span-4 bg-zinc-950 border border-zinc-800 rounded-lg py-1.5 text-center text-xs font-bold"
-                      />
-                      <div className="col-span-2 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => {
+                  {ex.sets.map((s, sIdx) => {
+                    const currentE1rm = (Number(s.weight) || 0) * (1 + (Number(s.reps) || 0) / 30);
+                    const isPr =
+                      prevLift && prevLift.e1rm > 0 && currentE1rm > prevLift.e1rm && s.weight > 0;
+
+                    return (
+                      <div
+                        key={sIdx}
+                        className={`grid grid-cols-12 items-center gap-2 p-1.5 rounded-xl transition ${
+                          s.done
+                            ? 'bg-[#B8FF00]/10 border border-[#B8FF00]/30'
+                            : 'bg-zinc-900/60'
+                        }`}
+                      >
+                        <div className="col-span-3 flex items-center gap-1 pl-1">
+                          <span className="text-xs font-black text-zinc-400">#{sIdx + 1}</span>
+                          {isPr && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-amber-400/20 px-1 py-0.5 text-[9px] font-black text-amber-300">
+                              <Crown className="h-2.5 w-2.5" /> PR
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          type="number"
+                          value={s.weight}
+                          onChange={(e) => {
                             const updated = [...exercises];
-                            const nextDone = !updated[exIdx].sets[sIdx].done;
-                            updated[exIdx].sets[sIdx].done = nextDone;
+                            updated[exIdx].sets[sIdx].weight = Number(e.target.value);
                             setExercises(updated);
-                            if (nextDone) triggerRestForExercise(ex.name);
                           }}
-                          className={`p-1.5 rounded-lg border transition ${
-                            s.done
-                              ? 'bg-[#B8FF00] border-[#B8FF00] text-black'
-                              : 'bg-zinc-950 border-zinc-700 text-zinc-400 hover:border-[#B8FF00]'
-                          }`}
-                        >
-                          <Check className="w-3.5 h-3.5 stroke-[3]" />
-                        </button>
+                          className="col-span-3 bg-zinc-950 border border-zinc-800 rounded-lg py-1.5 text-center text-xs font-bold"
+                        />
+                        <input
+                          type="number"
+                          value={s.reps}
+                          onChange={(e) => {
+                            const updated = [...exercises];
+                            updated[exIdx].sets[sIdx].reps = Number(e.target.value);
+                            setExercises(updated);
+                          }}
+                          className="col-span-3 bg-zinc-950 border border-zinc-800 rounded-lg py-1.5 text-center text-xs font-bold"
+                        />
+                        <div className="col-span-3 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updated = [...exercises];
+                              const nextDone = !updated[exIdx].sets[sIdx].done;
+                              updated[exIdx].sets[sIdx].done = nextDone;
+                              setExercises(updated);
+                              if (nextDone) triggerRestForExercise(ex.name);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg border transition ${
+                              s.done
+                                ? 'bg-[#B8FF00] border-[#B8FF00] text-black'
+                                : 'bg-zinc-950 border-zinc-700 text-zinc-400 hover:border-[#B8FF00]'
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5 stroke-[3]" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               );
             })}
@@ -1263,7 +1361,7 @@ export default function App() {
               </button>
             </div>
 
-            {/* Expandable Workout History with "Repeat Workout" */}
+            {/* Expandable Workout History */}
             <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-2.5">
               <h3 className="text-xs font-black uppercase tracking-wider text-zinc-400">
                 Past Workouts (Tap to Inspect or Repeat)
@@ -1362,22 +1460,49 @@ export default function App() {
           <div className="space-y-5">
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-3">
               <h2 className="font-black text-base flex items-center gap-2">
-                <Trophy className="w-5 h-5 text-[#B8FF00]" /> Club XP Leaderboard
+                <Trophy className="w-5 h-5 text-[#B8FF00]" /> Club Divisions & XP
               </h2>
-              {sortedLeaderboard.map((m, idx) => (
-                <div key={m.id} className={`flex items-center justify-between p-3 rounded-2xl border ${idx === 0 ? 'bg-[#B8FF00]/10 border-[#B8FF00]/40' : 'bg-zinc-900/80 border-white/5'}`}>
-                  <div className="flex items-center gap-3">
-                    <span className={`w-7 h-7 rounded-xl font-black text-xs flex items-center justify-center ${idx === 0 ? 'bg-[#B8FF00] text-black' : 'bg-zinc-800 text-zinc-300'}`}>
-                      #{idx + 1}
-                    </span>
-                    <div>
-                      <p className="text-sm font-bold">{m.display_name}</p>
-                      <p className="text-[11px] text-zinc-400">{m.total_workouts || 0} workouts · {m.current_streak || 0}d streak</p>
+              {sortedLeaderboard.map((m, idx) => {
+                const mRank = getRankForXp(m.xp || 0).current;
+                return (
+                  <div
+                    key={m.id}
+                    className={`flex items-center justify-between p-3 rounded-2xl border ${
+                      idx === 0
+                        ? 'bg-[#B8FF00]/10 border-[#B8FF00]/40'
+                        : 'bg-zinc-900/80 border-white/5'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <span
+                        className={`w-7 h-7 rounded-xl font-black text-xs flex items-center justify-center ${
+                          idx === 0 ? 'bg-[#B8FF00] text-black' : 'bg-zinc-800 text-zinc-300'
+                        }`}
+                      >
+                        #{idx + 1}
+                      </span>
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-sm font-bold">{m.display_name}</p>
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[9px] font-black"
+                            style={{
+                              color: mRank.color,
+                              backgroundColor: `${mRank.color}18`,
+                            }}
+                          >
+                            {mRank.name}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-zinc-400">
+                          {m.total_workouts || 0} workouts · {m.current_streak || 0}d streak
+                        </p>
+                      </div>
                     </div>
+                    <span className="font-black text-sm text-[#B8FF00]">{m.xp || 0} XP</span>
                   </div>
-                  <span className="font-black text-sm text-[#B8FF00]">{m.xp || 0} XP</span>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-3">
@@ -1415,7 +1540,12 @@ export default function App() {
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-xl font-black">{profile?.display_name}</h2>
-                  <p className="text-xs text-zinc-400">@{profile?.username} · Level {level}</p>
+                  <p className="text-xs text-zinc-400">
+                    @{profile?.username} ·{' '}
+                    <span className="font-bold" style={{ color: rankInfo.current.color }}>
+                      {rankInfo.current.name} DIVISION
+                    </span>
+                  </p>
                 </div>
                 <button
                   onClick={() => supabase.auth.signOut()}
@@ -1453,6 +1583,8 @@ export default function App() {
                 </div>
               </div>
             </div>
+
+            <MuscleHeatmapCard muscleSets={muscleSets7d} />
           </div>
         )}
       </main>
