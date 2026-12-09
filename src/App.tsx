@@ -23,6 +23,10 @@ import {
   type DuelRecord,
   type FlexReceiptData,
 } from './components/Phase3Features';
+import {
+  InstallAppBanner,
+  StrengthAnalyticsSection,
+} from './components/Phase4Analytics';
 import { EXERCISE_LIBRARY, type ExerciseItem } from './data/exercises';
 
 interface Profile {
@@ -1883,6 +1887,10 @@ export default function App() {
         {/* === TAB 6: PROFILE & SETTINGS === */}
         {activeTab === 'profile' && (
           <div className="space-y-4">
+            {/* === TAB 6: PROFILE & SETTINGS === */}
+{activeTab === 'profile' && (
+  <div className="space-y-4">
+    <InstallAppBanner onToast={showToast} />
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -1930,7 +1938,8 @@ export default function App() {
                 </div>
               </div>
             </div>
-
+            <StrengthAnalyticsSection workoutHistory="{workoutHistory}"/>
+            
             <MuscleHeatmapCard muscleSets={muscleSets7d} />
           </div>
         )}

@@ -1,0 +1,18 @@
+{
+  "name": "REP CLUB — Private Crew Fitness",
+  "short_name": "REP CLUB",
+  "description": "Log lifts, track 1RM PRs, duel your crew, and rank up.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#070709",
+  "theme_color": "#070709",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
