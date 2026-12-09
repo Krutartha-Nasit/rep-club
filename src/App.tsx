@@ -3,10 +3,12 @@ import { supabase } from './lib/supabase';
 import {
   Flame, Trophy, Dumbbell, Users, User, Bell, Plus, Check,
   Heart, MessageSquare, Send, Trash2, Camera, Zap, Shield,
-  Award, Play, Square, LogOut, Copy, Search, BookOpen, Timer
+  Award, Play, Square, LogOut, Copy, Search, BookOpen, Timer,
+  Bookmark, FolderOpen, ChevronDown, ChevronUp, Sparkles, RotateCcw
 } from 'lucide-react';
 import { ExerciseLibraryModal, SmartRestTimerPill } from './components/ExerciseTools';
 import { EXERCISE_LIBRARY, type ExerciseItem } from './data/exercises';
+
 // --- TYPES ---
 interface Profile {
   id: string;
@@ -28,6 +30,20 @@ interface Club {
   invite_code: string;
   created_by: string;
 }
+
+interface ActiveExercise {
+  name: string;
+  sets: { weight: number; reps: number; done?: boolean }[];
+}
+
+interface SavedRoutine {
+  id: string;
+  name: string;
+  split: string;
+  exercises: { name: string; sets: { weight: number; reps: number }[] }[];
+}
+
+const ROUTINES_STORAGE_KEY = 'rep_club_saved_routines_v1';
 
 export default function App() {
   // Auth & Core State
@@ -63,15 +79,27 @@ export default function App() {
 
   // Workout Tracker State
   const [workoutActive, setWorkoutActive] = useState(false);
+  const [workoutTitle, setWorkoutTitle] = useState('Push Day');
   const [workoutType, setWorkoutType] = useState('Push');
   const [secondsElapsed, setSecondsElapsed] = useState(0);
-  const [exercises, setExercises] = useState<
-    Array<{ name: string; sets: { weight: number; reps: number; done?: boolean }[] }>
-  >([]);
+  const [exercises, setExercises] = useState<ActiveExercise[]>([]);
   const [exerciseSearch, setExerciseSearch] = useState('');
   const [workoutNotes, setWorkoutNotes] = useState('');
   const [savingWorkout, setSavingWorkout] = useState(false);
   const [workoutHistory, setWorkoutHistory] = useState<any[]>([]);
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+  const [lastLiftMap, setLastLiftMap] = useState<Record<string, { weight: number; reps: number }>>({});
+
+  // Saved Routines State
+  const [savedRoutines, setSavedRoutines] = useState<SavedRoutine[]>(() => {
+    try {
+      const raw = localStorage.getItem(ROUTINES_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [showRoutinesDrawer, setShowRoutinesDrawer] = useState(false);
 
   // Challenges & Nudges
   const [challenges, setChallenges] = useState<any[]>([]);
@@ -93,7 +121,15 @@ export default function App() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  // Helper to start Smart Rest Timer based on exercise type
+  const persistRoutines = (next: SavedRoutine[]) => {
+    setSavedRoutines(next);
+    try {
+      localStorage.setItem(ROUTINES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
   const triggerRestForExercise = (exerciseName: string) => {
     const matched = EXERCISE_LIBRARY.find(
       (e) => e.name.toLowerCase() === exerciseName.toLowerCase()
@@ -104,6 +140,24 @@ export default function App() {
       key: prev.key + 1,
       label: exerciseName,
     }));
+  };
+
+  const addExerciseToSession = (name: string) => {
+    const prev = lastLiftMap[name.toLowerCase()];
+    setExercises((curr) => [
+      ...curr,
+      {
+        name,
+        sets: [
+          {
+            weight: prev?.weight ?? 20,
+            reps: prev?.reps ?? 10,
+            done: false,
+          },
+        ],
+      },
+    ]);
+    if (!workoutActive) setWorkoutActive(true);
   };
 
   // 1. Initialize Auth Session
@@ -156,7 +210,7 @@ export default function App() {
     setLoading(false);
   };
 
-  // 3. Load Group-Isolated Data
+  // 3. Load Group-Isolated Data + Workout Exercises History
   const loadClubData = async (clubId: string, userId: string) => {
     const { data: mems } = await supabase
       .from('group_members')
@@ -182,13 +236,26 @@ export default function App() {
       .limit(30);
     setPosts(feedData || []);
 
+    // Load workout history WITH logged exercises & sets
     const { data: hist } = await supabase
       .from('workouts')
-      .select('*')
+      .select('*, workout_exercises(*)')
       .eq('user_id', userId)
       .order('completed_at', { ascending: false })
-      .limit(15);
+      .limit(20);
     setWorkoutHistory(hist || []);
+
+    // Build Previous Lift lookup map
+    const liftLookup: Record<string, { weight: number; reps: number }> = {};
+    (hist || []).forEach((w: any) => {
+      (w.workout_exercises || []).forEach((we: any) => {
+        const key = (we.exercise_name || '').toLowerCase();
+        if (key && !liftLookup[key]) {
+          liftLookup[key] = { weight: Number(we.weight) || 20, reps: Number(we.reps) || 10 };
+        }
+      });
+    });
+    setLastLiftMap(liftLookup);
 
     const { data: chals } = await supabase
       .from('challenges')
@@ -306,17 +373,52 @@ export default function App() {
     }
   };
 
+  // Save current exercises as a reusable routine template
+  const handleSaveAsRoutine = () => {
+    if (exercises.length === 0) {
+      showToast('Add at least one exercise before saving a routine.');
+      return;
+    }
+    const name = workoutTitle.trim() || `${workoutType} Routine`;
+    const newRoutine: SavedRoutine = {
+      id: Date.now().toString(),
+      name,
+      split: workoutType,
+      exercises: exercises.map((ex) => ({
+        name: ex.name,
+        sets: ex.sets.map((s) => ({ weight: s.weight, reps: s.reps })),
+      })),
+    };
+    persistRoutines([newRoutine, ...savedRoutines]);
+    showToast(`Saved "${name}" to your Routines!`);
+  };
+
+  const handleLoadRoutine = (routine: SavedRoutine) => {
+    setWorkoutTitle(routine.name);
+    setWorkoutType(routine.split);
+    setExercises(
+      routine.exercises.map((ex) => ({
+        name: ex.name,
+        sets: ex.sets.map((s) => ({ weight: s.weight, reps: s.reps, done: false })),
+      }))
+    );
+    setWorkoutActive(true);
+    setShowRoutinesDrawer(false);
+    showToast(`Loaded "${routine.name}" — let's lift!`);
+  };
+
   const handleFinishWorkout = async () => {
     if (!activeClub || !session) return;
     setSavingWorkout(true);
     const mins = Math.max(1, Math.round(secondsElapsed / 60));
+    const finalTitle = workoutTitle.trim() || `${workoutType} Session`;
 
     const { data: workout, error } = await supabase
       .from('workouts')
       .insert({
         user_id: session.user.id,
         group_id: activeClub.id,
-        workout_type: workoutType,
+        workout_type: finalTitle,
         duration_minutes: mins,
         notes: workoutNotes,
         completed_at: new Date().toISOString(),
@@ -425,12 +527,12 @@ export default function App() {
   // --- LOADING SCREEN ---
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#09090B] flex items-center justify-center">
+      <div className="min-h-screen bg-[#070709] flex items-center justify-center">
         <div className="text-center">
-          <div className="w-12 h-12 rounded-2xl bg-[#B8FF00] text-black font-black flex items-center justify-center mx-auto mb-3 animate-pulse">
+          <div className="w-14 h-14 rounded-2xl bg-[#B8FF00] text-black font-black text-lg flex items-center justify-center mx-auto mb-3 shadow-[0_0_30px_rgba(184,255,0,0.35)] animate-pulse">
             RC
           </div>
-          <p className="text-zinc-400 text-sm font-medium tracking-wide">LOADING REP CLUB...</p>
+          <p className="text-zinc-400 text-xs font-bold tracking-[0.2em]">LOADING REP CLUB...</p>
         </div>
       </div>
     );
@@ -439,7 +541,7 @@ export default function App() {
   // --- AUTH SCREEN ---
   if (!session) {
     return (
-      <div className="min-h-screen bg-[#09090B] text-white flex flex-col justify-center px-6 max-w-md mx-auto">
+      <div className="min-h-screen bg-[#070709] text-white flex flex-col justify-center px-6 max-w-md mx-auto">
         <div className="mb-8">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#B8FF00]/10 border border-[#B8FF00]/30 text-[#B8FF00] text-xs font-bold mb-4">
             <Zap className="w-3.5 h-3.5" /> PRIVATE FITNESS ACCOUNTABILITY
@@ -448,7 +550,7 @@ export default function App() {
           <p className="text-zinc-400 mt-2 text-sm">No skipping silently. Log workouts, flex PRs, and hold your crew accountable.</p>
         </div>
 
-        <form onSubmit={handleAuth} className="space-y-4 bg-[#121215] p-6 rounded-3xl border border-zinc-800">
+        <form onSubmit={handleAuth} className="space-y-4 bg-[#111114] p-6 rounded-3xl border border-white/10 shadow-2xl">
           <div className="flex bg-zinc-900 p-1 rounded-xl">
             <button type="button" onClick={() => setAuthMode('login')} className={`flex-1 py-2 text-xs font-bold rounded-lg transition ${authMode === 'login' ? 'bg-[#B8FF00] text-black' : 'text-zinc-400'}`}>
               LOG IN
@@ -460,17 +562,17 @@ export default function App() {
 
           {authMode === 'signup' && (
             <>
-              <input type="text" placeholder="Display Name (e.g. Alex Rivera)" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
-              <input type="text" placeholder="Username (e.g. alexlifts)" value={username} onChange={(e) => setUsername(e.target.value)} required className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
+              <input type="text" placeholder="Display Name (e.g. Alex Rivera)" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
+              <input type="text" placeholder="Username (e.g. alexlifts)" value={username} onChange={(e) => setUsername(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
             </>
           )}
 
-          <input type="email" placeholder="Email address" value={email} onChange={(e) => setEmail(e.target.value)} required className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
-          <input type="password" placeholder="Password (min 6 chars)" value={password} onChange={(e) => setPassword(e.target.value)} required className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
+          <input type="email" placeholder="Email address" value={email} onChange={(e) => setEmail(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
+          <input type="password" placeholder="Password (min 6 chars)" value={password} onChange={(e) => setPassword(e.target.value)} required className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
 
           {authError && <p className="text-red-400 text-xs font-medium">{authError}</p>}
 
-          <button type="submit" className="w-full bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-xl text-sm tracking-wide transition">
+          <button type="submit" className="w-full bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-xl text-sm tracking-wide shadow-[0_0_25px_rgba(184,255,0,0.25)] transition">
             {authMode === 'login' ? 'ENTER CLUB →' : 'JOIN REP CLUB →'}
           </button>
         </form>
@@ -481,11 +583,11 @@ export default function App() {
   // --- CREATE OR JOIN PRIVATE GROUP SCREEN ---
   if (!activeClub) {
     return (
-      <div className="min-h-screen bg-[#09090B] text-white flex flex-col justify-center px-6 max-w-md mx-auto">
+      <div className="min-h-screen bg-[#070709] text-white flex flex-col justify-center px-6 max-w-md mx-auto">
         <h2 className="text-2xl font-black mb-1">Join Your Crew</h2>
         <p className="text-zinc-400 text-sm mb-6">REP CLUB is strictly private. Enter a friend's invite code or start a new club.</p>
 
-        <form onSubmit={handleJoinClub} className="bg-[#121215] p-5 rounded-3xl border border-zinc-800 mb-4 space-y-3">
+        <form onSubmit={handleJoinClub} className="bg-[#111114] p-5 rounded-3xl border border-white/10 mb-4 space-y-3">
           <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Have an Invite Code?</label>
           <div className="flex gap-2">
             <input type="text" placeholder="e.g. A9B2X1" value={inviteCodeInput} onChange={(e) => setInviteCodeInput(e.target.value)} className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm uppercase font-mono focus:border-[#B8FF00] outline-none" />
@@ -493,9 +595,9 @@ export default function App() {
           </div>
         </form>
 
-        <form onSubmit={handleCreateClub} className="bg-[#121215] p-5 rounded-3xl border border-zinc-800 space-y-3">
+        <form onSubmit={handleCreateClub} className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-3">
           <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Or Start a Private Club</label>
-          <input type="text" placeholder="Club Name (e.g. 6AM Iron Squad)" value={clubNameInput} onChange={(e) => setClubNameInput(e.target.value)} className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
+          <input type="text" placeholder="Club Name (e.g. Big Boys Club)" value={clubNameInput} onChange={(e) => setClubNameInput(e.target.value)} className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
           <button type="submit" className="w-full bg-zinc-800 hover:bg-zinc-700 text-white font-bold py-3 rounded-xl text-sm">CREATE PRIVATE CLUB</button>
         </form>
 
@@ -505,38 +607,57 @@ export default function App() {
   }
 
   // Derived Stats
-  const level = Math.floor((profile?.xp || 0) / 250) + 1;
+  const xp = profile?.xp || 0;
+  const level = Math.floor(xp / 250) + 1;
+  const levelProgressPct = ((xp % 250) / 250) * 100;
   const checkedInMembers = clubMembers.filter((m) => checkedInTodayIds.has(m.id));
   const slackingMembers = clubMembers.filter((m) => !checkedInTodayIds.has(m.id));
   const sortedLeaderboard = [...clubMembers].sort((a, b) => (b.xp || 0) - (a.xp || 0));
 
+  // Live Active Workout Stats
+  const totalVolumeKg = exercises.reduce(
+    (sum, ex) => sum + ex.sets.reduce((sAcc, s) => sAcc + (Number(s.weight) || 0) * (Number(s.reps) || 0), 0),
+    0
+  );
+  const completedSetsCount = exercises.reduce(
+    (sum, ex) => sum + ex.sets.filter((s) => s.done).length,
+    0
+  );
+  const totalSetsCount = exercises.reduce((sum, ex) => sum + ex.sets.length, 0);
+
   return (
-    <div className="min-h-screen bg-[#09090B] text-white pb-28 max-w-lg mx-auto border-x border-zinc-900">
+    <div className="min-h-screen bg-[#070709] text-white pb-28 max-w-lg mx-auto border-x border-white/5 relative">
+      {/* Ambient Top Glow */}
+      <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-44 bg-gradient-to-b from-[#B8FF00]/[0.06] to-transparent z-0" />
+
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-[#B8FF00] text-black font-bold text-xs px-4 py-2.5 rounded-full shadow-lg">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-[#B8FF00] text-black font-black text-xs px-4 py-2.5 rounded-full shadow-[0_0_25px_rgba(184,255,0,0.4)]">
           {toast}
         </div>
       )}
 
       {/* Top Sticky Header */}
-      <header className="sticky top-0 z-30 bg-[#09090B]/90 backdrop-blur-md border-b border-zinc-900 px-4 py-3 flex items-center justify-between">
+      <header className="sticky top-0 z-30 bg-[#070709]/85 backdrop-blur-xl border-b border-white/10 px-4 py-3 flex items-center justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <span className="font-black tracking-tight text-lg">REP CLUB</span>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#B8FF00]/15 text-[#B8FF00] border border-[#B8FF00]/30">
+            <span className="font-black tracking-tight text-lg bg-gradient-to-r from-white to-zinc-400 bg-clip-text text-transparent">
+              REP CLUB
+            </span>
+            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-[#B8FF00]/15 text-[#B8FF00] border border-[#B8FF00]/30">
               LVL {level}
             </span>
           </div>
-          <p className="text-xs text-zinc-400 flex items-center gap-1.5">
-            <Shield className="w-3 h-3 text-[#B8FF00]" /> {activeClub.name} · Code: <span className="font-mono text-zinc-200">{activeClub.invite_code}</span>
+          <p className="text-[11px] text-zinc-400 flex items-center gap-1.5 mt-0.5">
+            <Shield className="w-3 h-3 text-[#B8FF00]" /> {activeClub.name} ·{' '}
+            <span className="font-mono text-zinc-200">{activeClub.invite_code}</span>
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
             onClick={() => setIsLibraryOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-bold text-[#B8FF00] hover:border-[#B8FF00]/50"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900/90 border border-white/10 text-xs font-extrabold text-[#B8FF00] hover:border-[#B8FF00]/50 active:scale-95 transition"
             title="Exercise Guides"
           >
             <BookOpen className="w-3.5 h-3.5" /> Guides
@@ -546,7 +667,7 @@ export default function App() {
               navigator.clipboard.writeText(activeClub.invite_code);
               showToast(`Invite code ${activeClub.invite_code} copied!`);
             }}
-            className="p-2 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-[#B8FF00]"
+            className="p-2 rounded-xl bg-zinc-900/90 border border-white/10 text-zinc-300 hover:text-[#B8FF00] active:scale-95 transition"
             title="Copy Invite Code"
           >
             <Copy className="w-4 h-4" />
@@ -555,17 +676,17 @@ export default function App() {
       </header>
 
       {/* MAIN CONTENT BY TAB */}
-      <main className="p-4 space-y-5">
+      <main className="p-4 space-y-5 relative z-10">
         {/* === TAB 1: HOME DASHBOARD === */}
         {activeTab === 'home' && (
           <>
             {/* Hero Stats Card */}
-            <div className="bg-gradient-to-br from-[#16161A] to-[#0E0E11] p-5 rounded-3xl border border-zinc-800">
-              <div className="flex justify-between items-start mb-4">
+            <div className="bg-gradient-to-br from-[#16161B] via-[#111115] to-[#0B0B0E] p-5 rounded-3xl border border-white/10 shadow-xl space-y-4">
+              <div className="flex justify-between items-start">
                 <div>
-                  <p className="text-xs text-zinc-400 font-semibold uppercase">Today's Status</p>
-                  <h2 className="text-xl font-black mt-0.5">
-                    {checkedInTodayIds.has(session.user.id) ? 'Session Locked In ✅' : 'Not Checked In Yet ⚠️'}
+                  <p className="text-[11px] text-zinc-400 font-bold uppercase tracking-wider">Today's Status</p>
+                  <h2 className="text-xl font-black mt-0.5 tracking-tight">
+                    {checkedInTodayIds.has(session.user.id) ? 'Session Locked In ✅' : 'Ready to Train ⚡'}
                   </h2>
                 </div>
                 <div className="flex items-center gap-1.5 bg-orange-500/15 border border-orange-500/30 px-3 py-1.5 rounded-2xl text-orange-400 font-black text-sm">
@@ -573,52 +694,83 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 mb-4">
-                <div className="bg-zinc-900/80 p-3 rounded-2xl border border-zinc-800/80">
-                  <p className="text-[11px] text-zinc-400">Total XP</p>
-                  <p className="text-lg font-black text-[#B8FF00]">{profile?.xp || 0}</p>
+              {/* XP Level Progress Bar */}
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-[11px] font-bold">
+                  <span className="text-zinc-400">Level {level} Progress</span>
+                  <span className="text-[#B8FF00]">{xp % 250} / 250 XP</span>
                 </div>
-                <div className="bg-zinc-900/80 p-3 rounded-2xl border border-zinc-800/80">
+                <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden border border-white/5">
+                  <div
+                    className="h-full bg-gradient-to-r from-[#9EE600] to-[#B8FF00] rounded-full transition-all duration-500"
+                    style={{ width: `${levelProgressPct}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="bg-zinc-950/70 p-3 rounded-2xl border border-white/5">
+                  <p className="text-[11px] text-zinc-400">Total XP</p>
+                  <p className="text-lg font-black text-[#B8FF00]">{xp}</p>
+                </div>
+                <div className="bg-zinc-950/70 p-3 rounded-2xl border border-white/5">
                   <p className="text-[11px] text-zinc-400">Workouts</p>
                   <p className="text-lg font-black">{profile?.total_workouts || 0}</p>
                 </div>
-                <div className="bg-zinc-900/80 p-3 rounded-2xl border border-zinc-800/80">
-                  <p className="text-[11px] text-zinc-400">Weekly Goal</p>
+                <div className="bg-zinc-950/70 p-3 rounded-2xl border border-white/5">
+                  <p className="text-[11px] text-zinc-400">Goal</p>
                   <p className="text-lg font-black">{profile?.weekly_goal || 4}/wk</p>
                 </div>
               </div>
 
-              <button
-                onClick={() => {
-                  setWorkoutActive(true);
-                  setActiveTab('workout');
-                }}
-                className="w-full bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2 transition"
-              >
-                <Dumbbell className="w-4 h-4" /> START WORKOUT (+50 XP)
-              </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => {
+                    setWorkoutActive(true);
+                    setActiveTab('workout');
+                  }}
+                  className="flex-1 bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2 shadow-[0_0_25px_rgba(184,255,0,0.2)] active:scale-[0.99] transition"
+                >
+                  <Dumbbell className="w-4 h-4" /> START WORKOUT
+                </button>
+                {savedRoutines.length > 0 && (
+                  <button
+                    onClick={() => {
+                      setShowRoutinesDrawer(true);
+                      setActiveTab('workout');
+                    }}
+                    className="px-4 bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-200 font-bold rounded-2xl text-xs flex items-center gap-1.5"
+                  >
+                    <FolderOpen className="w-4 h-4 text-[#B8FF00]" /> Routines ({savedRoutines.length})
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Accountability Radar */}
-            <div className="bg-[#121215] p-5 rounded-3xl border border-zinc-800 space-y-4">
+            <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="font-black text-sm uppercase tracking-wider flex items-center gap-2">
+                <h3 className="font-black text-xs uppercase tracking-widest flex items-center gap-2 text-zinc-200">
                   <Bell className="w-4 h-4 text-[#B8FF00]" /> Accountability Radar
                 </h3>
-                <span className="text-xs text-zinc-400">
-                  {checkedInMembers.length}/{clubMembers.length} active today
+                <span className="text-xs font-bold text-zinc-400">
+                  {checkedInMembers.length}/{clubMembers.length} active
                 </span>
               </div>
 
-              {/* Checked In */}
               <div>
-                <p className="text-[11px] font-bold text-emerald-400 uppercase mb-2">Checked In Today ({checkedInMembers.length})</p>
+                <p className="text-[11px] font-bold text-emerald-400 uppercase mb-2">
+                  Checked In Today ({checkedInMembers.length})
+                </p>
                 {checkedInMembers.length === 0 ? (
                   <p className="text-xs text-zinc-500">Nobody has logged a workout yet today. Be first!</p>
                 ) : (
                   <div className="flex flex-wrap gap-2">
                     {checkedInMembers.map((m) => (
-                      <span key={m.id} className="inline-flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-semibold px-3 py-1.5 rounded-full">
+                      <span
+                        key={m.id}
+                        className="inline-flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-semibold px-3 py-1.5 rounded-full"
+                      >
                         <Check className="w-3 h-3" /> {m.display_name}
                       </span>
                     ))}
@@ -626,15 +778,21 @@ export default function App() {
                 )}
               </div>
 
-              {/* Haven't Checked In -> Nudge Button */}
               <div>
-                <p className="text-[11px] font-bold text-rose-400 uppercase mb-2">Pending Check-In ({slackingMembers.length})</p>
+                <p className="text-[11px] font-bold text-rose-400 uppercase mb-2">
+                  Pending Check-In ({slackingMembers.length})
+                </p>
                 <div className="space-y-2">
                   {slackingMembers.map((m) => (
-                    <div key={m.id} className="flex items-center justify-between bg-zinc-900/90 px-3.5 py-2.5 rounded-2xl border border-zinc-800">
+                    <div
+                      key={m.id}
+                      className="flex items-center justify-between bg-zinc-900/70 px-3.5 py-2.5 rounded-2xl border border-white/5"
+                    >
                       <div>
                         <p className="text-sm font-bold">{m.display_name}</p>
-                        <p className="text-[11px] text-zinc-400">@{m.username} · {m.current_streak || 0}d streak</p>
+                        <p className="text-[11px] text-zinc-400">
+                          @{m.username} · {m.current_streak || 0}d streak
+                        </p>
                       </div>
                       {m.id !== session.user.id && (
                         <button
@@ -655,12 +813,11 @@ export default function App() {
               </div>
             </div>
 
-            {/* Incoming Nudges */}
             {nudges.length > 0 && (
-              <div className="bg-[#121215] p-4 rounded-3xl border border-zinc-800 space-y-2">
+              <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-2">
                 <h3 className="text-xs font-bold uppercase text-zinc-400">Recent Nudges</h3>
                 {nudges.slice(0, 3).map((n) => (
-                  <div key={n.id} className="text-xs bg-zinc-900 p-3 rounded-xl border border-zinc-800 text-zinc-200">
+                  <div key={n.id} className="text-xs bg-zinc-900/80 p-3 rounded-xl border border-white/5 text-zinc-200">
                     {n.message}
                   </div>
                 ))}
@@ -672,13 +829,13 @@ export default function App() {
         {/* === TAB 2: SOCIAL FEED === */}
         {activeTab === 'feed' && (
           <div className="space-y-4">
-            <form onSubmit={handleCreatePost} className="bg-[#121215] p-4 rounded-3xl border border-zinc-800 space-y-3">
+            <form onSubmit={handleCreatePost} className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3">
               <textarea
                 rows={2}
                 placeholder="Share a gym check-in, PR flex, or post-workout update..."
                 value={newPostText}
                 onChange={(e) => setNewPostText(e.target.value)}
-                className="w-full bg-zinc-900 border border-zinc-800 rounded-2xl p-3 text-sm outline-none focus:border-[#B8FF00] resize-none"
+                className="w-full bg-zinc-900/90 border border-zinc-800 rounded-2xl p-3 text-sm outline-none focus:border-[#B8FF00] resize-none"
               />
               {postImageFile && (
                 <div className="text-xs text-[#B8FF00] flex items-center justify-between bg-zinc-900 px-3 py-2 rounded-xl">
@@ -688,7 +845,7 @@ export default function App() {
               )}
               <div className="flex items-center justify-between">
                 <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => setPostImageFile(e.target.files?.[0] || null)} />
-                <button type="button" onClick={() => fileInputRef.current?.click()} className="flex items-center gap-1.5 text-xs font-bold text-zinc-300 bg-zinc-900 px-3 py-2 rounded-xl border border-zinc-800">
+                <button type="button" onClick={() => fileInputRef.current?.click()} className="flex items-center gap-1.5 text-xs font-bold text-zinc-300 bg-zinc-900 px-3 py-2 rounded-xl border border-white/10">
                   <Camera className="w-4 h-4 text-[#B8FF00]" /> Add Photo
                 </button>
                 <button type="submit" disabled={uploadingPost} className="bg-[#B8FF00] text-black font-black text-xs px-5 py-2.5 rounded-xl">
@@ -700,10 +857,10 @@ export default function App() {
             {posts.map((post) => {
               const liked = post.post_likes?.some((l: any) => l.user_id === session.user.id);
               return (
-                <div key={post.id} className="bg-[#121215] p-4 rounded-3xl border border-zinc-800 space-y-3">
+                <div key={post.id} className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
-                      <div className="w-9 h-9 rounded-full bg-[#B8FF00]/20 text-[#B8FF00] font-black flex items-center justify-center text-xs">
+                      <div className="w-9 h-9 rounded-full bg-[#B8FF00]/20 border border-[#B8FF00]/30 text-[#B8FF00] font-black flex items-center justify-center text-xs">
                         {(post.profiles?.display_name || 'A')[0].toUpperCase()}
                       </div>
                       <div>
@@ -733,10 +890,10 @@ export default function App() {
                   {post.content && <p className="text-sm text-zinc-100 leading-relaxed">{post.content}</p>}
 
                   {post.image_url && (
-                    <img src={post.image_url} alt="Workout" className="w-full max-h-80 object-cover rounded-2xl border border-zinc-800" />
+                    <img src={post.image_url} alt="Workout" className="w-full max-h-80 object-cover rounded-2xl border border-white/10" />
                   )}
 
-                  <div className="flex items-center gap-4 pt-1 border-t border-zinc-800/80">
+                  <div className="flex items-center gap-4 pt-1 border-t border-white/5">
                     <button onClick={() => handleToggleLike(post)} className={`flex items-center gap-1.5 text-xs font-bold ${liked ? 'text-[#B8FF00]' : 'text-zinc-400'}`}>
                       <Heart className={`w-4 h-4 ${liked ? 'fill-[#B8FF00]' : ''}`} /> {post.post_likes?.length || 0} Kudos
                     </button>
@@ -774,35 +931,141 @@ export default function App() {
           </div>
         )}
 
-        {/* === TAB 3: WORKOUT TRACKER === */}
+        {/* === TAB 3: PRO WORKOUT TRACKER & SAVED ROUTINES === */}
         {activeTab === 'workout' && (
           <div className="space-y-4">
-            <div className="bg-[#121215] p-5 rounded-3xl border border-zinc-800 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="font-black text-lg">Workout Logger</h2>
-                  <p className="text-xs text-zinc-400">
-                    Session Time: {Math.floor(secondsElapsed / 60)}m {secondsElapsed % 60}s
-                  </p>
-                </div>
+            {/* Live Session Telemetry Strip */}
+            <div className="bg-gradient-to-r from-[#15151A] to-[#101014] p-4 rounded-3xl border border-white/10 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <input
+                  type="text"
+                  value={workoutTitle}
+                  onChange={(e) => setWorkoutTitle(e.target.value)}
+                  placeholder="Workout Name (e.g. Heavy Push A)"
+                  className="bg-transparent text-lg font-black text-white placeholder-zinc-500 outline-none border-b border-transparent focus:border-[#B8FF00] w-full"
+                />
                 <button
                   onClick={() => setWorkoutActive(!workoutActive)}
-                  className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 ${
-                    workoutActive ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-[#B8FF00] text-black'
+                  className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 ${
+                    workoutActive
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                      : 'bg-[#B8FF00] text-black'
                   }`}
                 >
-                  {workoutActive ? <><Square className="w-3.5 h-3.5" /> PAUSE</> : <><Play className="w-3.5 h-3.5" /> START TIMER</>}
+                  {workoutActive ? (
+                    <>
+                      <Square className="w-3.5 h-3.5" /> PAUSE
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5" /> START
+                    </>
+                  )}
                 </button>
               </div>
 
-              {/* Split Selector */}
+              {/* 3 Live Metrics */}
+              <div className="grid grid-cols-3 gap-2">
+                <div className="bg-zinc-950/80 rounded-2xl p-2.5 border border-white/5">
+                  <p className="text-[10px] font-bold uppercase text-zinc-400">Duration</p>
+                  <p className="font-mono text-sm font-black text-white">
+                    {Math.floor(secondsElapsed / 60)}:{String(secondsElapsed % 60).padStart(2, '0')}
+                  </p>
+                </div>
+                <div className="bg-zinc-950/80 rounded-2xl p-2.5 border border-white/5">
+                  <p className="text-[10px] font-bold uppercase text-zinc-400">Volume</p>
+                  <p className="font-mono text-sm font-black text-[#B8FF00]">
+                    {totalVolumeKg.toLocaleString()} kg
+                  </p>
+                </div>
+                <div className="bg-zinc-950/80 rounded-2xl p-2.5 border border-white/5">
+                  <p className="text-[10px] font-bold uppercase text-zinc-400">Sets Done</p>
+                  <p className="font-mono text-sm font-black text-white">
+                    {completedSetsCount}/{totalSetsCount}
+                  </p>
+                </div>
+              </div>
+
+              {/* Routines Bar: Load Saved Routine or Save Current */}
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowRoutinesDrawer(!showRoutinesDrawer)}
+                  className="flex-1 flex items-center justify-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-white/10 py-2.5 rounded-xl text-xs font-extrabold text-zinc-200"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-[#B8FF00]" />
+                  Saved Routines ({savedRoutines.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAsRoutine}
+                  className="flex-1 flex items-center justify-center gap-1.5 bg-[#B8FF00]/15 hover:bg-[#B8FF00]/25 border border-[#B8FF00]/40 py-2.5 rounded-xl text-xs font-extrabold text-[#B8FF00]"
+                >
+                  <Bookmark className="w-3.5 h-3.5" />
+                  Save as Routine
+                </button>
+              </div>
+
+              {/* Expandable Saved Routines List */}
+              {showRoutinesDrawer && (
+                <div className="bg-zinc-950 border border-white/10 rounded-2xl p-3 space-y-2">
+                  <p className="text-[11px] font-bold uppercase text-zinc-400">Your Saved Templates</p>
+                  {savedRoutines.length === 0 ? (
+                    <p className="text-xs text-zinc-500 py-2">
+                      No saved routines yet. Build a workout below and tap "Save as Routine" so you can load it in 1 tap next time!
+                    </p>
+                  ) : (
+                    savedRoutines.map((r) => (
+                      <div
+                        key={r.id}
+                        className="flex items-center justify-between bg-zinc-900/90 p-2.5 rounded-xl border border-white/5"
+                      >
+                        <div className="pr-2">
+                          <p className="text-xs font-black text-white">{r.name}</p>
+                          <p className="text-[11px] text-zinc-400">
+                            {r.exercises.length} exercises · {r.exercises.map((e) => e.name).join(', ')}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleLoadRoutine(r)}
+                            className="bg-[#B8FF00] text-black font-black text-[11px] px-2.5 py-1.5 rounded-lg"
+                          >
+                            LOAD
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              persistRoutines(savedRoutines.filter((item) => item.id !== r.id));
+                              showToast('Routine deleted');
+                            }}
+                            className="p-1.5 text-zinc-500 hover:text-red-400"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Split Selector + Exercise Picker */}
+            <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3">
               <div className="flex flex-wrap gap-1.5">
-                {['Push', 'Pull', 'Legs', 'Upper', 'Lower', 'Full Body', 'Cardio', 'Custom'].map((split) => (
+                {['Push', 'Pull', 'Legs', 'Upper', 'Lower', 'Full Body', 'Cardio'].map((split) => (
                   <button
                     key={split}
-                    onClick={() => setWorkoutType(split)}
+                    onClick={() => {
+                      setWorkoutType(split);
+                      setWorkoutTitle(`${split} Day`);
+                    }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                      workoutType === split ? 'bg-[#B8FF00] text-black' : 'bg-zinc-900 text-zinc-400 border border-zinc-800'
+                      workoutType === split
+                        ? 'bg-[#B8FF00] text-black'
+                        : 'bg-zinc-900 text-zinc-400 border border-white/5'
                     }`}
                   >
                     {split}
@@ -810,59 +1073,83 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Full-Screen Library & Form Guide Button + Quick Search */}
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  onClick={() => setIsLibraryOpen(true)}
-                  className="w-full flex items-center justify-between bg-[#B8FF00]/10 hover:bg-[#B8FF00]/15 border border-[#B8FF00]/40 px-4 py-3 rounded-2xl text-left transition"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <BookOpen className="w-4 h-4 text-[#B8FF00]" />
-                    <div>
-                      <p className="text-xs font-black text-[#B8FF00] uppercase">Browse Full Exercise Library & Form Guides</p>
-                      <p className="text-[11px] text-zinc-400">Filter by muscle, read execution cues & swaps, or tap + ADD</p>
-                    </div>
+              {/* Full-Screen Library & Form Guide Banner */}
+              <button
+                type="button"
+                onClick={() => setIsLibraryOpen(true)}
+                className="w-full flex items-center justify-between bg-[#B8FF00]/10 hover:bg-[#B8FF00]/15 border border-[#B8FF00]/35 px-3.5 py-2.5 rounded-2xl text-left transition"
+              >
+                <div className="flex items-center gap-2.5">
+                  <BookOpen className="w-4 h-4 text-[#B8FF00]" />
+                  <div>
+                    <p className="text-xs font-black text-[#B8FF00] uppercase">Exercise Library & Form Guides</p>
+                    <p className="text-[11px] text-zinc-400">Browse cues, mistakes & equipment swaps</p>
                   </div>
-                  <span className="text-xs font-black text-[#B8FF00]">OPEN →</span>
-                </button>
+                </div>
+                <span className="text-xs font-black text-[#B8FF00]">OPEN →</span>
+              </button>
 
-                <div className="relative">
-                  <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-3" />
-                  <input
-                    type="text"
-                    placeholder="Quick-add exercise (Bench, RDL, Incline Curl...)"
-                    value={exerciseSearch}
-                    onChange={(e) => setExerciseSearch(e.target.value)}
-                    className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 py-2.5 text-xs outline-none focus:border-[#B8FF00]"
-                  />
-                </div>
-                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                  {EXERCISE_LIBRARY.filter((ex) => ex.name.toLowerCase().includes(exerciseSearch.toLowerCase())).map((ex) => (
-                    <button
-                      key={ex.id}
-                      onClick={() =>
-                        setExercises([...exercises, { name: ex.name, sets: [{ weight: 20, reps: 10, done: false }] }])
-                      }
-                      className="text-xs bg-zinc-900 hover:border-[#B8FF00] border border-zinc-800 px-3 py-1.5 rounded-xl flex items-center gap-1"
-                    >
-                      <Plus className="w-3 h-3 text-[#B8FF00]" /> {ex.name}
-                    </button>
-                  ))}
-                </div>
+              {/* Quick Search + Custom Exercise Creator */}
+              <div className="relative">
+                <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-3" />
+                <input
+                  type="text"
+                  placeholder="Search or type a custom exercise name..."
+                  value={exerciseSearch}
+                  onChange={(e) => setExerciseSearch(e.target.value)}
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 py-2.5 text-xs outline-none focus:border-[#B8FF00]"
+                />
               </div>
 
-              {/* Logged Exercises & Sets (with Auto Rest Timer check-off) */}
-              {exercises.map((ex, exIdx) => (
-                <div key={exIdx} className="bg-zinc-900 p-3.5 rounded-2xl border border-zinc-800 space-y-2.5">
-                  <div className="flex justify-between items-center">
-                    <p className="text-sm font-bold text-[#B8FF00]">{ex.name}</p>
+              {exerciseSearch.trim().length > 0 &&
+                !EXERCISE_LIBRARY.some(
+                  (e) => e.name.toLowerCase() === exerciseSearch.trim().toLowerCase()
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addExerciseToSession(exerciseSearch.trim());
+                      showToast(`Added custom exercise "${exerciseSearch.trim()}"`);
+                      setExerciseSearch('');
+                    }}
+                    className="w-full flex items-center justify-center gap-1.5 bg-zinc-900 hover:border-[#B8FF00] border border-dashed border-[#B8FF00]/50 text-[#B8FF00] text-xs font-extrabold py-2 rounded-xl"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> + Create Custom Exercise "{exerciseSearch.trim()}"
+                  </button>
+                )}
+
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                {EXERCISE_LIBRARY.filter((ex) =>
+                  ex.name.toLowerCase().includes(exerciseSearch.toLowerCase())
+                ).map((ex) => (
+                  <button
+                    key={ex.id}
+                    onClick={() => addExerciseToSession(ex.name)}
+                    className="text-xs bg-zinc-900 hover:border-[#B8FF00] border border-white/5 px-3 py-1.5 rounded-xl flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3 text-[#B8FF00]" /> {ex.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Active Exercise Cards */}
+            {exercises.map((ex, exIdx) => {
+              const prevLift = lastLiftMap[ex.name.toLowerCase()];
+              return (
+                <div key={exIdx} className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3 shadow-lg">
+                  <div className="flex justify-between items-start gap-2">
+                    <div>
+                      <p className="text-sm font-black text-[#B8FF00]">{ex.name}</p>
+                      <p className="text-[11px] text-zinc-400">
+                        {prevLift ? `PREV BEST: ${prevLift.weight} kg × ${prevLift.reps} reps` : 'First time logging this lift'}
+                      </p>
+                    </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => triggerRestForExercise(ex.name)}
-                        className="text-[11px] font-bold bg-zinc-800 text-[#B8FF00] px-2 py-1 rounded-lg flex items-center gap-1"
-                        title="Start Smart Rest Timer"
+                        className="text-[11px] font-bold bg-zinc-900 border border-white/10 text-[#B8FF00] px-2.5 py-1 rounded-lg flex items-center gap-1"
                       >
                         <Timer className="w-3 h-3" /> Rest
                       </button>
@@ -870,19 +1157,48 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           const updated = [...exercises];
-                          const lastSet = updated[exIdx].sets[updated[exIdx].sets.length - 1] || { weight: 20, reps: 10 };
-                          updated[exIdx].sets.push({ weight: lastSet.weight, reps: lastSet.reps, done: false });
+                          const lastSet = updated[exIdx].sets[updated[exIdx].sets.length - 1] || {
+                            weight: 20,
+                            reps: 10,
+                          };
+                          updated[exIdx].sets.push({
+                            weight: lastSet.weight,
+                            reps: lastSet.reps,
+                            done: false,
+                          });
                           setExercises(updated);
                         }}
                         className="text-[11px] font-bold bg-zinc-800 px-2.5 py-1 rounded-lg"
                       >
                         + Set
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setExercises(exercises.filter((_, i) => i !== exIdx))}
+                        className="p-1 text-zinc-500 hover:text-red-400"
+                        title="Remove exercise"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
+
+                  {/* Table Header */}
+                  <div className="grid grid-cols-12 gap-2 text-[10px] font-bold uppercase text-zinc-500 px-1">
+                    <span className="col-span-2">Set</span>
+                    <span className="col-span-4 text-center">Weight (kg)</span>
+                    <span className="col-span-4 text-center">Reps</span>
+                    <span className="col-span-2 text-right">Done</span>
+                  </div>
+
                   {ex.sets.map((s, sIdx) => (
-                    <div key={sIdx} className="flex items-center gap-2 text-xs">
-                      <span className="text-zinc-500 w-10">Set {sIdx + 1}</span>
+                    <div
+                      key={sIdx}
+                      className={`grid grid-cols-12 items-center gap-2 p-1.5 rounded-xl transition ${
+                        s.done ? 'bg-[#B8FF00]/10 border border-[#B8FF00]/30' : 'bg-zinc-900/60'
+                      }`}
+                    >
+                      <span className="col-span-2 text-xs font-black text-zinc-400 pl-1">#{sIdx + 1}</span>
                       <input
                         type="number"
                         value={s.weight}
@@ -891,9 +1207,8 @@ export default function App() {
                           updated[exIdx].sets[sIdx].weight = Number(e.target.value);
                           setExercises(updated);
                         }}
-                        className="w-16 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-center"
+                        className="col-span-4 bg-zinc-950 border border-zinc-800 rounded-lg py-1.5 text-center text-xs font-bold"
                       />
-                      <span className="text-zinc-500">kg ×</span>
                       <input
                         type="number"
                         value={s.reps}
@@ -902,66 +1217,141 @@ export default function App() {
                           updated[exIdx].sets[sIdx].reps = Number(e.target.value);
                           setExercises(updated);
                         }}
-                        className="w-14 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-center"
+                        className="col-span-4 bg-zinc-950 border border-zinc-800 rounded-lg py-1.5 text-center text-xs font-bold"
                       />
-                      <span className="text-zinc-500 flex-1">reps</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const updated = [...exercises];
-                          const nextDone = !updated[exIdx].sets[sIdx].done;
-                          updated[exIdx].sets[sIdx].done = nextDone;
-                          setExercises(updated);
-                          if (nextDone) {
-                            triggerRestForExercise(ex.name);
-                          }
-                        }}
-                        className={`p-1.5 rounded-lg border transition ${
-                          s.done
-                            ? 'bg-[#B8FF00] border-[#B8FF00] text-black'
-                            : 'bg-zinc-950 border-zinc-700 text-zinc-400 hover:border-[#B8FF00]'
-                        }`}
-                        title="Complete Set & Start Rest Timer"
-                      >
-                        <Check className="w-3.5 h-3.5 stroke-[3]" />
-                      </button>
+                      <div className="col-span-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = [...exercises];
+                            const nextDone = !updated[exIdx].sets[sIdx].done;
+                            updated[exIdx].sets[sIdx].done = nextDone;
+                            setExercises(updated);
+                            if (nextDone) triggerRestForExercise(ex.name);
+                          }}
+                          className={`p-1.5 rounded-lg border transition ${
+                            s.done
+                              ? 'bg-[#B8FF00] border-[#B8FF00] text-black'
+                              : 'bg-zinc-950 border-zinc-700 text-zinc-400 hover:border-[#B8FF00]'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
-              ))}
+              );
+            })}
 
+            {/* Finish Session Box */}
+            <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3">
               <input
                 type="text"
-                placeholder="Session notes (optional)..."
+                placeholder="Session notes (how did the pump feel?)..."
                 value={workoutNotes}
                 onChange={(e) => setWorkoutNotes(e.target.value)}
-                className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs outline-none"
+                className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs outline-none focus:border-[#B8FF00]"
               />
 
               <button
                 onClick={handleFinishWorkout}
                 disabled={savingWorkout}
-                className="w-full bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm"
+                className="w-full bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm shadow-[0_0_25px_rgba(184,255,0,0.25)] transition"
               >
                 {savingWorkout ? 'SAVING SESSION...' : 'FINISH & POST TO CLUB (+50 XP)'}
               </button>
             </div>
 
-            {/* Workout History */}
-            <div className="bg-[#121215] p-4 rounded-3xl border border-zinc-800 space-y-2.5">
-              <h3 className="text-xs font-bold uppercase text-zinc-400">Your Recent Sessions</h3>
+            {/* Expandable Workout History with "Repeat Workout" */}
+            <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-2.5">
+              <h3 className="text-xs font-black uppercase tracking-wider text-zinc-400">
+                Past Workouts (Tap to Inspect or Repeat)
+              </h3>
               {workoutHistory.length === 0 ? (
                 <p className="text-xs text-zinc-500">No workouts logged yet.</p>
               ) : (
-                workoutHistory.map((w) => (
-                  <div key={w.id} className="flex justify-between items-center bg-zinc-900 p-3 rounded-2xl border border-zinc-800">
-                    <div>
-                      <p className="text-sm font-bold">{w.workout_type} Workout</p>
-                      <p className="text-[11px] text-zinc-400">{new Date(w.completed_at).toLocaleDateString()} · {w.duration_minutes} mins</p>
+                workoutHistory.map((w) => {
+                  const isOpen = expandedHistoryId === w.id;
+                  const grouped: Record<string, { weight: number; reps: number }[]> = {};
+                  (w.workout_exercises || []).forEach((we: any) => {
+                    if (!grouped[we.exercise_name]) grouped[we.exercise_name] = [];
+                    grouped[we.exercise_name].push({ weight: we.weight, reps: we.reps });
+                  });
+
+                  return (
+                    <div key={w.id} className="bg-zinc-900/80 rounded-2xl border border-white/5 overflow-hidden">
+                      <div
+                        onClick={() => setExpandedHistoryId(isOpen ? null : w.id)}
+                        className="flex justify-between items-center p-3 cursor-pointer"
+                      >
+                        <div>
+                          <p className="text-sm font-bold text-white">{w.workout_type}</p>
+                          <p className="text-[11px] text-zinc-400">
+                            {new Date(w.completed_at).toLocaleDateString()} · {w.duration_minutes} mins ·{' '}
+                            {Object.keys(grouped).length} exercises
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-black text-[#B8FF00]">+50 XP</span>
+                          {isOpen ? (
+                            <ChevronUp className="w-4 h-4 text-zinc-400" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 text-zinc-400" />
+                          )}
+                        </div>
+                      </div>
+
+                      {isOpen && (
+                        <div className="border-t border-white/5 bg-zinc-950/80 p-3 space-y-2.5 text-xs">
+                          {Object.keys(grouped).length === 0 ? (
+                            <p className="text-zinc-500">No individual sets recorded for this session.</p>
+                          ) : (
+                            Object.entries(grouped).map(([exName, sets]) => (
+                              <div key={exName} className="space-y-1">
+                                <p className="font-bold text-[#B8FF00]">{exName}</p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {sets.map((st, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="bg-zinc-900 border border-white/5 px-2 py-0.5 rounded text-[11px] text-zinc-300"
+                                    >
+                                      {st.weight}kg × {st.reps}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            ))
+                          )}
+
+                          {Object.keys(grouped).length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWorkoutTitle(w.workout_type);
+                                setExercises(
+                                  Object.entries(grouped).map(([exName, sets]) => ({
+                                    name: exName,
+                                    sets: sets.map((s) => ({
+                                      weight: s.weight,
+                                      reps: s.reps,
+                                      done: false,
+                                    })),
+                                  }))
+                                );
+                                setWorkoutActive(true);
+                                showToast(`Loaded "${w.workout_type}" into active tracker!`);
+                              }}
+                              className="w-full mt-2 flex items-center justify-center gap-1.5 bg-[#B8FF00]/15 border border-[#B8FF00]/40 text-[#B8FF00] font-black py-2 rounded-xl text-xs"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" /> REPEAT THIS WORKOUT
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <span className="text-xs font-black text-[#B8FF00]">+50 XP</span>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -970,12 +1360,12 @@ export default function App() {
         {/* === TAB 4: LEADERBOARD & CHALLENGES === */}
         {activeTab === 'ranks' && (
           <div className="space-y-5">
-            <div className="bg-[#121215] p-5 rounded-3xl border border-zinc-800 space-y-3">
+            <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-3">
               <h2 className="font-black text-base flex items-center gap-2">
                 <Trophy className="w-5 h-5 text-[#B8FF00]" /> Club XP Leaderboard
               </h2>
               {sortedLeaderboard.map((m, idx) => (
-                <div key={m.id} className={`flex items-center justify-between p-3 rounded-2xl border ${idx === 0 ? 'bg-[#B8FF00]/10 border-[#B8FF00]/40' : 'bg-zinc-900 border-zinc-800'}`}>
+                <div key={m.id} className={`flex items-center justify-between p-3 rounded-2xl border ${idx === 0 ? 'bg-[#B8FF00]/10 border-[#B8FF00]/40' : 'bg-zinc-900/80 border-white/5'}`}>
                   <div className="flex items-center gap-3">
                     <span className={`w-7 h-7 rounded-xl font-black text-xs flex items-center justify-center ${idx === 0 ? 'bg-[#B8FF00] text-black' : 'bg-zinc-800 text-zinc-300'}`}>
                       #{idx + 1}
@@ -990,7 +1380,7 @@ export default function App() {
               ))}
             </div>
 
-            <div className="bg-[#121215] p-5 rounded-3xl border border-zinc-800 space-y-3">
+            <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-3">
               <h3 className="font-black text-base flex items-center gap-2">
                 <Award className="w-5 h-5 text-[#B8FF00]" /> Active Challenges
               </h3>
@@ -1006,7 +1396,7 @@ export default function App() {
               </form>
 
               {challenges.map((c) => (
-                <div key={c.id} className="bg-zinc-900 p-3.5 rounded-2xl border border-zinc-800">
+                <div key={c.id} className="bg-zinc-900/80 p-3.5 rounded-2xl border border-white/5">
                   <div className="flex justify-between items-center">
                     <p className="text-sm font-bold">{c.title}</p>
                     <span className="text-[11px] font-bold text-[#B8FF00]">{c.target_workouts} target</span>
@@ -1021,7 +1411,7 @@ export default function App() {
         {/* === TAB 5: PROFILE & SETTINGS === */}
         {activeTab === 'profile' && (
           <div className="space-y-4">
-            <div className="bg-[#121215] p-5 rounded-3xl border border-zinc-800 space-y-4">
+            <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-xl font-black">{profile?.display_name}</h2>
@@ -1036,17 +1426,17 @@ export default function App() {
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
-                <div className="bg-zinc-900 p-3.5 rounded-2xl border border-zinc-800">
+                <div className="bg-zinc-900/80 p-3.5 rounded-2xl border border-white/5">
                   <p className="text-xs text-zinc-400">Current Streak</p>
                   <p className="text-xl font-black text-orange-400">{profile?.current_streak || 0} Days</p>
                 </div>
-                <div className="bg-zinc-900 p-3.5 rounded-2xl border border-zinc-800">
+                <div className="bg-zinc-900/80 p-3.5 rounded-2xl border border-white/5">
                   <p className="text-xs text-zinc-400">Longest Streak</p>
                   <p className="text-xl font-black">{profile?.longest_streak || 0} Days</p>
                 </div>
               </div>
 
-              <div className="bg-zinc-900 p-4 rounded-2xl border border-zinc-800 space-y-2">
+              <div className="bg-zinc-900/80 p-4 rounded-2xl border border-white/5 space-y-2">
                 <p className="text-xs font-bold text-[#B8FF00] uppercase">Invite Friends to {activeClub.name}</p>
                 <p className="text-xs text-zinc-400">Share this code with your gym friends so they can join your private club:</p>
                 <div className="flex items-center justify-between bg-zinc-950 px-4 py-2.5 rounded-xl border border-zinc-800">
@@ -1079,17 +1469,14 @@ export default function App() {
         isOpen={isLibraryOpen}
         onClose={() => setIsLibraryOpen(false)}
         onSelectExercise={(ex: ExerciseItem) => {
-          setExercises((prev) => [
-            ...prev,
-            { name: ex.name, sets: [{ weight: 20, reps: 10, done: false }] },
-          ]);
+          addExerciseToSession(ex.name);
           setActiveTab('workout');
           showToast(`Added ${ex.name} to workout!`);
         }}
       />
 
       {/* BOTTOM NAVIGATION BAR */}
-      <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-lg bg-[#09090B]/95 backdrop-blur-md border-t border-zinc-900 px-2 py-2 flex justify-around z-40">
+      <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-lg bg-[#070709]/90 backdrop-blur-xl border-t border-white/10 px-2 py-2 flex justify-around z-40">
         {[
           { id: 'home', label: 'Home', icon: Flame },
           { id: 'feed', label: 'Feed', icon: Users },
@@ -1104,11 +1491,13 @@ export default function App() {
               key={item.id}
               onClick={() => setActiveTab(item.id as any)}
               className={`flex flex-col items-center gap-1 px-3 py-1.5 rounded-2xl transition ${
-                active ? 'text-[#B8FF00]' : 'text-zinc-500 hover:text-zinc-300'
+                active
+                  ? 'text-[#B8FF00] bg-[#B8FF00]/10'
+                  : 'text-zinc-500 hover:text-zinc-300'
               }`}
             >
               <Icon className="w-5 h-5" />
-              <span className="text-[10px] font-bold">{item.label}</span>
+              <span className="text-[10px] font-extrabold">{item.label}</span>
             </button>
           );
         })}
