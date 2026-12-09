@@ -8,10 +8,16 @@ import {
   Crown, Info
 } from 'lucide-react';
 import { ExerciseLibraryModal, SmartRestTimerPill } from './components/ExerciseTools';
-import { RankHeroBanner, MuscleHeatmapCard, getRankForXp } from './components/VisualWidgets';
+import {
+  RankHeroBanner,
+  MuscleHeatmapCard,
+  CelebrationOverlay,
+  getRankForXp,
+  useAnimatedNumber,
+  type CelebrationData,
+} from './components/VisualWidgets';
 import { EXERCISE_LIBRARY, type ExerciseItem } from './data/exercises';
 
-// --- TYPES ---
 interface Profile {
   id: string;
   username: string;
@@ -47,7 +53,6 @@ interface SavedRoutine {
 
 const ROUTINES_STORAGE_KEY = 'rep_club_saved_routines_v1';
 
-// Built-in 1-Tap Starter Templates so the tracker feels intuitive immediately
 const BUILTIN_TEMPLATES: SavedRoutine[] = [
   {
     id: 'tpl-push',
@@ -84,8 +89,17 @@ const BUILTIN_TEMPLATES: SavedRoutine[] = [
   },
 ];
 
+function triggerHaptic(pattern: number | number[] = 25) {
+  if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+    try {
+      navigator.vibrate(pattern);
+    } catch {
+      // Ignore on unsupported devices
+    }
+  }
+}
+
 export default function App() {
-  // Auth & Core State
   const [session, setSession] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
@@ -95,7 +109,6 @@ export default function App() {
   const [displayName, setDisplayName] = useState('');
   const [authError, setAuthError] = useState('');
 
-  // App Navigation & Club State
   const [activeTab, setActiveTab] = useState<'home' | 'feed' | 'workout' | 'ranks' | 'profile'>('home');
   const [profile, setProfile] = useState<Profile | null>(null);
   const [, setClubs] = useState<Club[]>([]);
@@ -103,12 +116,10 @@ export default function App() {
   const [clubMembers, setClubMembers] = useState<Profile[]>([]);
   const [checkedInTodayIds, setCheckedInTodayIds] = useState<Set<string>>(new Set());
 
-  // Club Onboarding Modal
   const [clubNameInput, setClubNameInput] = useState('');
   const [inviteCodeInput, setInviteCodeInput] = useState('');
   const [clubError, setClubError] = useState('');
 
-  // Feed State
   const [posts, setPosts] = useState<any[]>([]);
   const [newPostText, setNewPostText] = useState('');
   const [postImageFile, setPostImageFile] = useState<File | null>(null);
@@ -116,7 +127,6 @@ export default function App() {
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Workout Tracker State
   const [workoutActive, setWorkoutActive] = useState(false);
   const [workoutTitle, setWorkoutTitle] = useState('Push Power');
   const [workoutType, setWorkoutType] = useState('Push');
@@ -129,8 +139,9 @@ export default function App() {
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [inlineGuideEx, setInlineGuideEx] = useState<string | null>(null);
   const [lastLiftMap, setLastLiftMap] = useState<Record<string, { weight: number; reps: number; e1rm: number }>>({});
+  const [celebratedPrKeys, setCelebratedPrKeys] = useState<Set<string>>(new Set());
+  const [celebration, setCelebration] = useState<CelebrationData | null>(null);
 
-  // Saved Routines State
   const [savedRoutines, setSavedRoutines] = useState<SavedRoutine[]>(() => {
     try {
       const raw = localStorage.getItem(ROUTINES_STORAGE_KEY);
@@ -141,7 +152,6 @@ export default function App() {
   });
   const [showRoutinesDrawer, setShowRoutinesDrawer] = useState(false);
 
-  // Challenges & Nudges
   const [challenges, setChallenges] = useState<any[]>([]);
   const [newChallengeTitle, setNewChallengeTitle] = useState('');
   const [newChallengeTarget] = useState(20);
@@ -149,7 +159,6 @@ export default function App() {
   const [nudgedToday, setNudgedToday] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState<string | null>(null);
 
-  // Exercise Library & Smart Rest Timer State
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
   const [restTrigger, setRestTrigger] = useState<{ sec: number | null; key: number; label?: string }>({
     sec: null,
@@ -183,6 +192,7 @@ export default function App() {
   };
 
   const addExerciseToSession = (name: string) => {
+    triggerHaptic(20);
     const prev = lastLiftMap[name.toLowerCase()];
     setExercises((curr) => [
       ...curr,
@@ -200,7 +210,6 @@ export default function App() {
     if (!workoutActive) setWorkoutActive(true);
   };
 
-  // 1. Initialize Auth Session
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
@@ -222,14 +231,12 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, []);
 
-  // Workout Timer
   useEffect(() => {
     if (!workoutActive) return;
     const interval = setInterval(() => setSecondsElapsed((s) => s + 1), 1000);
     return () => clearInterval(interval);
   }, [workoutActive]);
 
-  // 2. Load Profile & Private Clubs
   const loadUserAndClubs = async (userId: string) => {
     setLoading(true);
     const { data: prof } = await supabase.from('profiles').select('*').eq('id', userId).single();
@@ -250,7 +257,6 @@ export default function App() {
     setLoading(false);
   };
 
-  // 3. Load Group-Isolated Data + Workout Exercises History
   const loadClubData = async (clubId: string, userId: string) => {
     const { data: mems } = await supabase
       .from('group_members')
@@ -284,7 +290,6 @@ export default function App() {
       .limit(25);
     setWorkoutHistory(hist || []);
 
-    // Build Previous Lift & Best e1RM map for PR detection
     const liftLookup: Record<string, { weight: number; reps: number; e1rm: number }> = {};
     (hist || []).forEach((w: any) => {
       (w.workout_exercises || []).forEach((we: any) => {
@@ -319,7 +324,6 @@ export default function App() {
     setNudges(myNudges || []);
   };
 
-  // 4. Realtime Subscriptions
   useEffect(() => {
     if (!activeClub || !session) return;
     const channel = supabase
@@ -334,6 +338,7 @@ export default function App() {
         loadClubData(activeClub.id, session.user.id);
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'friend_nudges', filter: `receiver_id=eq.${session.user.id}` }, (payload) => {
+        triggerHaptic([40, 40, 40]);
         showToast(`⚡ Friend Nudge: ${payload.new.message}`);
         loadClubData(activeClub.id, session.user.id);
       })
@@ -344,7 +349,6 @@ export default function App() {
     };
   }, [activeClub, session]);
 
-  // --- HANDLERS ---
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
@@ -406,6 +410,7 @@ export default function App() {
 
   const handleNudgeFriend = async (friend: Profile) => {
     if (!activeClub || !session || nudgedToday.has(friend.id)) return;
+    triggerHaptic(35);
     const msg = `${profile?.display_name || 'Your buddy'} nudged you: "Don't break the streak — log today's workout!"`;
     const { error } = await supabase.from('friend_nudges').insert({
       group_id: activeClub.id,
@@ -424,6 +429,7 @@ export default function App() {
       showToast('Add at least one exercise before saving a routine.');
       return;
     }
+    triggerHaptic(25);
     const name = workoutTitle.trim() || `${workoutType} Routine`;
     const newRoutine: SavedRoutine = {
       id: Date.now().toString(),
@@ -439,6 +445,7 @@ export default function App() {
   };
 
   const handleLoadRoutine = (routine: SavedRoutine) => {
+    triggerHaptic(30);
     setWorkoutTitle(routine.name);
     setWorkoutType(routine.split);
     setExercises(
@@ -464,6 +471,10 @@ export default function App() {
     setSavingWorkout(true);
     const mins = Math.max(1, Math.round(secondsElapsed / 60));
     const finalTitle = workoutTitle.trim() || `${workoutType} Session`;
+    const prevXp = profile?.xp || 0;
+    const prevRank = getRankForXp(prevXp).current.name;
+    const nextRankObj = getRankForXp(prevXp + 50).current;
+    const promoted = nextRankObj.name !== prevRank;
 
     const { data: workout, error } = await supabase
       .from('workouts')
@@ -491,12 +502,24 @@ export default function App() {
       await supabase.from('workout_exercises').insert(rows);
     }
 
+    triggerHaptic([50, 40, 100]);
     setSavingWorkout(false);
     setWorkoutActive(false);
     setSecondsElapsed(0);
     setExercises([]);
     setWorkoutNotes('');
-    showToast('Session saved! +50 XP awarded.');
+    setCelebratedPrKeys(new Set());
+
+    setCelebration({
+      type: 'workout',
+      badgeText: promoted ? `RANK UP: ${nextRankObj.name}` : '+50 XP EARNED',
+      title: promoted ? `Promoted to ${nextRankObj.name}!` : 'Session Locked In!',
+      subtitle: promoted
+        ? `You crossed ${nextRankObj.minXp} XP and climbed into the ${nextRankObj.name} Division.`
+        : `${finalTitle} (${mins} mins) posted to ${activeClub.name}. Your streak is alive.`,
+      accentColor: promoted ? nextRankObj.color : '#B8FF00',
+    });
+
     await loadUserAndClubs(session.user.id);
     setActiveTab('feed');
   };
@@ -525,6 +548,7 @@ export default function App() {
       image_url: imageUrl,
     });
 
+    triggerHaptic(25);
     setNewPostText('');
     setPostImageFile(null);
     setUploadingPost(false);
@@ -533,6 +557,7 @@ export default function App() {
 
   const handleToggleLike = async (post: any) => {
     if (!session) return;
+    triggerHaptic(18);
     const alreadyLiked = post.post_likes?.some((l: any) => l.user_id === session.user.id);
     if (alreadyLiked) {
       await supabase.from('post_likes').delete().eq('post_id', post.id).eq('user_id', session.user.id);
@@ -576,12 +601,17 @@ export default function App() {
     loadClubData(activeClub.id, session.user.id);
   };
 
-  // --- LOADING SCREEN ---
+  const totalVolumeKg = exercises.reduce(
+    (sum, ex) => sum + ex.sets.reduce((sAcc, s) => sAcc + (Number(s.weight) || 0) * (Number(s.reps) || 0), 0),
+    0
+  );
+  const animatedVolumeKg = useAnimatedNumber(totalVolumeKg, 300);
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#070709] flex items-center justify-center">
         <div className="text-center">
-          <div className="w-14 h-14 rounded-2xl bg-[#B8FF00] text-black font-black text-lg flex items-center justify-center mx-auto mb-3 shadow-[0_0_30px_rgba(184,255,0,0.35)] animate-pulse">
+          <div className="w-14 h-14 rounded-2xl bg-[#B8FF00] text-black font-black text-lg flex items-center justify-center mx-auto mb-3 animate-glow-breathe animate-pulse">
             RC
           </div>
           <p className="text-zinc-400 text-xs font-bold tracking-[0.2em]">LOADING REP CLUB...</p>
@@ -590,10 +620,9 @@ export default function App() {
     );
   }
 
-  // --- AUTH SCREEN ---
   if (!session) {
     return (
-      <div className="min-h-screen bg-[#070709] text-white flex flex-col justify-center px-6 max-w-md mx-auto">
+      <div className="min-h-screen bg-[#070709] text-white flex flex-col justify-center px-6 max-w-md mx-auto animate-tab-enter">
         <div className="mb-8">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#B8FF00]/10 border border-[#B8FF00]/30 text-[#B8FF00] text-xs font-bold mb-4">
             <Zap className="w-3.5 h-3.5" /> PRIVATE FITNESS ACCOUNTABILITY
@@ -624,7 +653,7 @@ export default function App() {
 
           {authError && <p className="text-red-400 text-xs font-medium">{authError}</p>}
 
-          <button type="submit" className="w-full bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-xl text-sm tracking-wide shadow-[0_0_25px_rgba(184,255,0,0.25)] transition">
+          <button type="submit" className="w-full bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-xl text-sm tracking-wide active:scale-[0.98] transition">
             {authMode === 'login' ? 'ENTER CLUB →' : 'JOIN REP CLUB →'}
           </button>
         </form>
@@ -632,10 +661,9 @@ export default function App() {
     );
   }
 
-  // --- CREATE OR JOIN PRIVATE GROUP SCREEN ---
   if (!activeClub) {
     return (
-      <div className="min-h-screen bg-[#070709] text-white flex flex-col justify-center px-6 max-w-md mx-auto">
+      <div className="min-h-screen bg-[#070709] text-white flex flex-col justify-center px-6 max-w-md mx-auto animate-tab-enter">
         <h2 className="text-2xl font-black mb-1">Join Your Crew</h2>
         <p className="text-zinc-400 text-sm mb-6">REP CLUB is strictly private. Enter a friend's invite code or start a new club.</p>
 
@@ -643,14 +671,14 @@ export default function App() {
           <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Have an Invite Code?</label>
           <div className="flex gap-2">
             <input type="text" placeholder="e.g. A9B2X1" value={inviteCodeInput} onChange={(e) => setInviteCodeInput(e.target.value)} className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm uppercase font-mono focus:border-[#B8FF00] outline-none" />
-            <button type="submit" className="bg-[#B8FF00] text-black font-black px-5 rounded-xl text-sm">JOIN</button>
+            <button type="submit" className="bg-[#B8FF00] text-black font-black px-5 rounded-xl text-sm active:scale-95 transition">JOIN</button>
           </div>
         </form>
 
         <form onSubmit={handleCreateClub} className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-3">
           <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider">Or Start a Private Club</label>
           <input type="text" placeholder="Club Name (e.g. Big Boys Club)" value={clubNameInput} onChange={(e) => setClubNameInput(e.target.value)} className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-[#B8FF00] outline-none" />
-          <button type="submit" className="w-full bg-zinc-800 hover:bg-zinc-700 text-white font-bold py-3 rounded-xl text-sm">CREATE PRIVATE CLUB</button>
+          <button type="submit" className="w-full bg-zinc-800 hover:bg-zinc-700 text-white font-bold py-3 rounded-xl text-sm active:scale-[0.98] transition">CREATE PRIVATE CLUB</button>
         </form>
 
         {clubError && <p className="text-red-400 text-xs mt-3 text-center">{clubError}</p>}
@@ -658,7 +686,6 @@ export default function App() {
     );
   }
 
-  // Derived Stats & 7-Day Muscle Volume Heatmap
   const xp = profile?.xp || 0;
   const rankInfo = getRankForXp(xp);
   const checkedInMembers = clubMembers.filter((m) => checkedInTodayIds.has(m.id));
@@ -680,11 +707,6 @@ export default function App() {
     });
   });
 
-  // Live Active Workout Stats
-  const totalVolumeKg = exercises.reduce(
-    (sum, ex) => sum + ex.sets.reduce((sAcc, s) => sAcc + (Number(s.weight) || 0) * (Number(s.reps) || 0), 0),
-    0
-  );
   const completedSetsCount = exercises.reduce(
     (sum, ex) => sum + ex.sets.filter((s) => s.done).length,
     0
@@ -693,17 +715,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#070709] text-white pb-28 max-w-lg mx-auto border-x border-white/5 relative">
-      {/* Ambient Top Glow */}
       <div className="pointer-events-none fixed top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-44 bg-gradient-to-b from-[#B8FF00]/[0.07] to-transparent z-0" />
 
-      {/* Toast Notification */}
       {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-[#B8FF00] text-black font-black text-xs px-4 py-2.5 rounded-full shadow-[0_0_25px_rgba(184,255,0,0.4)]">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-[#B8FF00] text-black font-black text-xs px-4 py-2.5 rounded-full shadow-[0_0_25px_rgba(184,255,0,0.45)] animate-modal-spring">
           {toast}
         </div>
       )}
 
-      {/* Top Sticky Header */}
       <header className="sticky top-0 z-30 bg-[#070709]/85 backdrop-blur-xl border-b border-white/10 px-4 py-3 flex items-center justify-between">
         <div>
           <div className="flex items-center gap-2">
@@ -711,7 +730,7 @@ export default function App() {
               REP CLUB
             </span>
             <span
-              className="text-[10px] font-black px-2 py-0.5 rounded-full border"
+              className="text-[10px] font-black px-2 py-0.5 rounded-full border transition-all"
               style={{
                 color: rankInfo.current.color,
                 borderColor: `${rankInfo.current.color}55`,
@@ -720,6 +739,11 @@ export default function App() {
             >
               {rankInfo.current.name}
             </span>
+            {workoutActive && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 px-2 py-0.5 text-[9px] font-black text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" /> LIVE
+              </span>
+            )}
           </div>
           <p className="text-[11px] text-zinc-400 flex items-center gap-1.5 mt-0.5">
             <Shield className="w-3 h-3 text-[#B8FF00]" /> {activeClub.name} ·{' '}
@@ -729,13 +753,17 @@ export default function App() {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => setIsLibraryOpen(true)}
+            onClick={() => {
+              triggerHaptic(18);
+              setIsLibraryOpen(true);
+            }}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900/90 border border-white/10 text-xs font-extrabold text-[#B8FF00] hover:border-[#B8FF00]/50 active:scale-95 transition"
           >
             <BookOpen className="w-3.5 h-3.5" /> Guides
           </button>
           <button
             onClick={() => {
+              triggerHaptic(18);
               navigator.clipboard.writeText(activeClub.invite_code);
               showToast(`Invite code ${activeClub.invite_code} copied!`);
             }}
@@ -747,12 +775,10 @@ export default function App() {
         </div>
       </header>
 
-      {/* MAIN CONTENT BY TAB */}
-      <main className="p-4 space-y-5 relative z-10">
+      <main key={activeTab} className="p-4 space-y-5 relative z-10 animate-tab-enter">
         {/* === TAB 1: HOME DASHBOARD === */}
         {activeTab === 'home' && (
           <>
-            {/* Liftoff-Style Rank Emblem & Circular XP Gauge */}
             <RankHeroBanner
               xp={xp}
               streak={profile?.current_streak || 0}
@@ -762,14 +788,14 @@ export default function App() {
               checkedInToday={checkedInTodayIds.has(session.user.id)}
             />
 
-            {/* Quick-Start Workout Launchpad */}
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 onClick={() => {
+                  triggerHaptic(30);
                   setWorkoutActive(true);
                   setActiveTab('workout');
                 }}
-                className="col-span-2 bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2 shadow-[0_0_25px_rgba(184,255,0,0.22)] active:scale-[0.99] transition"
+                className="col-span-2 bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2 animate-glow-breathe active:scale-[0.98] transition"
               >
                 <Dumbbell className="w-4 h-4" /> START WORKOUT (+50 XP)
               </button>
@@ -780,7 +806,7 @@ export default function App() {
                     handleLoadRoutine(tpl);
                     setActiveTab('workout');
                   }}
-                  className="bg-[#111114] hover:border-[#B8FF00]/40 border border-white/10 p-3 rounded-2xl text-left transition"
+                  className="bg-[#111114] hover:border-[#B8FF00]/40 border border-white/10 p-3 rounded-2xl text-left active:scale-[0.97] transition"
                 >
                   <p className="text-[10px] font-black uppercase text-[#B8FF00]">1-Tap Launch</p>
                   <p className="text-xs font-bold text-white truncate mt-0.5">{tpl.name}</p>
@@ -788,10 +814,8 @@ export default function App() {
               ))}
             </div>
 
-            {/* Interactive 7-Day Anatomical Muscle Heatmap */}
             <MuscleHeatmapCard muscleSets={muscleSets7d} />
 
-            {/* Accountability Radar */}
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="font-black text-xs uppercase tracking-widest flex items-center gap-2 text-zinc-200">
@@ -842,7 +866,7 @@ export default function App() {
                         <button
                           onClick={() => handleNudgeFriend(m)}
                           disabled={nudgedToday.has(m.id)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-black transition ${
+                          className={`px-3 py-1.5 rounded-xl text-xs font-black active:scale-95 transition ${
                             nudgedToday.has(m.id)
                               ? 'bg-zinc-800 text-zinc-500'
                               : 'bg-[#B8FF00]/15 text-[#B8FF00] border border-[#B8FF00]/40 hover:bg-[#B8FF00] hover:text-black'
@@ -889,10 +913,10 @@ export default function App() {
               )}
               <div className="flex items-center justify-between">
                 <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => setPostImageFile(e.target.files?.[0] || null)} />
-                <button type="button" onClick={() => fileInputRef.current?.click()} className="flex items-center gap-1.5 text-xs font-bold text-zinc-300 bg-zinc-900 px-3 py-2 rounded-xl border border-white/10">
+                <button type="button" onClick={() => fileInputRef.current?.click()} className="flex items-center gap-1.5 text-xs font-bold text-zinc-300 bg-zinc-900 px-3 py-2 rounded-xl border border-white/10 active:scale-95 transition">
                   <Camera className="w-4 h-4 text-[#B8FF00]" /> Add Photo
                 </button>
-                <button type="submit" disabled={uploadingPost} className="bg-[#B8FF00] text-black font-black text-xs px-5 py-2.5 rounded-xl">
+                <button type="submit" disabled={uploadingPost} className="bg-[#B8FF00] text-black font-black text-xs px-5 py-2.5 rounded-xl active:scale-95 transition">
                   {uploadingPost ? 'POSTING...' : 'POST UPDATE'}
                 </button>
               </div>
@@ -901,7 +925,7 @@ export default function App() {
             {posts.map((post) => {
               const liked = post.post_likes?.some((l: any) => l.user_id === session.user.id);
               return (
-                <div key={post.id} className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3">
+                <div key={post.id} className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3 transition-all">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2.5">
                       <div className="w-9 h-9 rounded-full bg-[#B8FF00]/20 border border-[#B8FF00]/30 text-[#B8FF00] font-black flex items-center justify-center text-xs">
@@ -938,7 +962,7 @@ export default function App() {
                   )}
 
                   <div className="flex items-center gap-4 pt-1 border-t border-white/5">
-                    <button onClick={() => handleToggleLike(post)} className={`flex items-center gap-1.5 text-xs font-bold ${liked ? 'text-[#B8FF00]' : 'text-zinc-400'}`}>
+                    <button onClick={() => handleToggleLike(post)} className={`flex items-center gap-1.5 text-xs font-bold active:scale-110 transition ${liked ? 'text-[#B8FF00]' : 'text-zinc-400'}`}>
                       <Heart className={`w-4 h-4 ${liked ? 'fill-[#B8FF00]' : ''}`} /> {post.post_likes?.length || 0} Kudos
                     </button>
                     <span className="flex items-center gap-1.5 text-xs font-bold text-zinc-400">
@@ -965,7 +989,7 @@ export default function App() {
                       onChange={(e) => setCommentInputs({ ...commentInputs, [post.id]: e.target.value })}
                       className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#B8FF00]"
                     />
-                    <button onClick={() => handleAddComment(post.id)} className="bg-zinc-800 px-3 rounded-xl text-[#B8FF00]">
+                    <button onClick={() => handleAddComment(post.id)} className="bg-zinc-800 px-3 rounded-xl text-[#B8FF00] active:scale-95 transition">
                       <Send className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -978,7 +1002,6 @@ export default function App() {
         {/* === TAB 3: INTUITIVE WORKOUT TRACKER & ROUTINES === */}
         {activeTab === 'workout' && (
           <div className="space-y-4">
-            {/* Live Session Telemetry Header */}
             <div className="bg-gradient-to-r from-[#16161C] to-[#101014] p-4 rounded-3xl border border-white/10 space-y-3 shadow-xl">
               <div className="flex items-center justify-between gap-2">
                 <input
@@ -989,8 +1012,11 @@ export default function App() {
                   className="bg-transparent text-lg font-black text-white placeholder-zinc-500 outline-none border-b border-transparent focus:border-[#B8FF00] w-full"
                 />
                 <button
-                  onClick={() => setWorkoutActive(!workoutActive)}
-                  className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 ${
+                  onClick={() => {
+                    triggerHaptic(25);
+                    setWorkoutActive(!workoutActive);
+                  }}
+                  className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 active:scale-95 transition ${
                     workoutActive
                       ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                       : 'bg-[#B8FF00] text-black'
@@ -1008,34 +1034,32 @@ export default function App() {
                 </button>
               </div>
 
-              {/* 3 Live Metrics */}
               <div className="grid grid-cols-3 gap-2">
                 <div className="bg-zinc-950/80 rounded-2xl p-2.5 border border-white/5">
                   <p className="text-[10px] font-bold uppercase text-zinc-400">Duration</p>
-                  <p className="font-mono text-sm font-black text-white">
+                  <p className="font-mono text-sm font-black text-white tabular-nums">
                     {Math.floor(secondsElapsed / 60)}:{String(secondsElapsed % 60).padStart(2, '0')}
                   </p>
                 </div>
                 <div className="bg-zinc-950/80 rounded-2xl p-2.5 border border-white/5">
                   <p className="text-[10px] font-bold uppercase text-zinc-400">Volume</p>
-                  <p className="font-mono text-sm font-black text-[#B8FF00]">
-                    {totalVolumeKg.toLocaleString()} kg
+                  <p className="font-mono text-sm font-black text-[#B8FF00] tabular-nums">
+                    {animatedVolumeKg.toLocaleString()} kg
                   </p>
                 </div>
                 <div className="bg-zinc-950/80 rounded-2xl p-2.5 border border-white/5">
                   <p className="text-[10px] font-bold uppercase text-zinc-400">Sets Done</p>
-                  <p className="font-mono text-sm font-black text-white">
+                  <p className="font-mono text-sm font-black text-white tabular-nums">
                     {completedSetsCount}/{totalSetsCount}
                   </p>
                 </div>
               </div>
 
-              {/* Routines Bar: Load Template or Save Current */}
               <div className="flex gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setShowRoutinesDrawer(!showRoutinesDrawer)}
-                  className="flex-1 flex items-center justify-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-white/10 py-2.5 rounded-xl text-xs font-extrabold text-zinc-200"
+                  className="flex-1 flex items-center justify-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-white/10 py-2.5 rounded-xl text-xs font-extrabold text-zinc-200 active:scale-[0.98] transition"
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-[#B8FF00]" />
                   Routines ({savedRoutines.length + BUILTIN_TEMPLATES.length})
@@ -1043,16 +1067,15 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleSaveAsRoutine}
-                  className="flex-1 flex items-center justify-center gap-1.5 bg-[#B8FF00]/15 hover:bg-[#B8FF00]/25 border border-[#B8FF00]/40 py-2.5 rounded-xl text-xs font-extrabold text-[#B8FF00]"
+                  className="flex-1 flex items-center justify-center gap-1.5 bg-[#B8FF00]/15 hover:bg-[#B8FF00]/25 border border-[#B8FF00]/40 py-2.5 rounded-xl text-xs font-extrabold text-[#B8FF00] active:scale-[0.98] transition"
                 >
                   <Bookmark className="w-3.5 h-3.5" />
                   Save Routine
                 </button>
               </div>
 
-              {/* Expandable Saved & Starter Templates List */}
               {showRoutinesDrawer && (
-                <div className="bg-zinc-950 border border-white/10 rounded-2xl p-3 space-y-2.5">
+                <div className="bg-zinc-950 border border-white/10 rounded-2xl p-3 space-y-2.5 animate-tab-enter">
                   <p className="text-[11px] font-black uppercase tracking-wider text-zinc-400">
                     Your Saved & Starter Routines
                   </p>
@@ -1080,7 +1103,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => handleLoadRoutine(r)}
-                            className="bg-[#B8FF00] text-black font-black text-[11px] px-2.5 py-1.5 rounded-lg"
+                            className="bg-[#B8FF00] text-black font-black text-[11px] px-2.5 py-1.5 rounded-lg active:scale-95 transition"
                           >
                             LOAD
                           </button>
@@ -1104,17 +1127,17 @@ export default function App() {
               )}
             </div>
 
-            {/* Exercise Picker & Form Guides */}
             <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3">
               <div className="flex flex-wrap gap-1.5">
                 {['Push', 'Pull', 'Legs', 'Upper', 'Lower', 'Full Body', 'Cardio'].map((split) => (
                   <button
                     key={split}
                     onClick={() => {
+                      triggerHaptic(15);
                       setWorkoutType(split);
                       setWorkoutTitle(`${split} Day`);
                     }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold active:scale-95 transition ${
                       workoutType === split
                         ? 'bg-[#B8FF00] text-black'
                         : 'bg-zinc-900 text-zinc-400 border border-white/5'
@@ -1128,7 +1151,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsLibraryOpen(true)}
-                className="w-full flex items-center justify-between bg-[#B8FF00]/10 hover:bg-[#B8FF00]/15 border border-[#B8FF00]/35 px-3.5 py-2.5 rounded-2xl text-left transition"
+                className="w-full flex items-center justify-between bg-[#B8FF00]/10 hover:bg-[#B8FF00]/15 border border-[#B8FF00]/35 px-3.5 py-2.5 rounded-2xl text-left active:scale-[0.98] transition"
               >
                 <div className="flex items-center gap-2.5">
                   <BookOpen className="w-4 h-4 text-[#B8FF00]" />
@@ -1175,7 +1198,7 @@ export default function App() {
                   <button
                     key={ex.id}
                     onClick={() => addExerciseToSession(ex.name)}
-                    className="text-xs bg-zinc-900 hover:border-[#B8FF00] border border-white/5 px-3 py-1.5 rounded-xl flex items-center gap-1"
+                    className="text-xs bg-zinc-900 hover:border-[#B8FF00] border border-white/5 px-3 py-1.5 rounded-xl flex items-center gap-1 active:scale-95 transition"
                   >
                     <Plus className="w-3 h-3 text-[#B8FF00]" /> {ex.name}
                   </button>
@@ -1183,7 +1206,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Active Exercise Cards with Inline Form Cues & Auto PR Crown */}
             {exercises.map((ex, exIdx) => {
               const prevLift = lastLiftMap[ex.name.toLowerCase()];
               const libEntry = EXERCISE_LIBRARY.find(
@@ -1192,7 +1214,7 @@ export default function App() {
               const showGuide = inlineGuideEx === `${exIdx}-${ex.name}`;
 
               return (
-                <div key={exIdx} className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3 shadow-lg">
+                <div key={exIdx} className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3 shadow-lg animate-tab-enter">
                   <div className="flex justify-between items-start gap-2">
                     <div>
                       <div className="flex items-center gap-1.5">
@@ -1219,13 +1241,14 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => triggerRestForExercise(ex.name)}
-                        className="text-[11px] font-bold bg-zinc-900 border border-white/10 text-[#B8FF00] px-2.5 py-1 rounded-lg flex items-center gap-1"
+                        className="text-[11px] font-bold bg-zinc-900 border border-white/10 text-[#B8FF00] px-2.5 py-1 rounded-lg flex items-center gap-1 active:scale-95 transition"
                       >
                         <Timer className="w-3 h-3" /> Rest
                       </button>
                       <button
                         type="button"
                         onClick={() => {
+                          triggerHaptic(15);
                           const updated = [...exercises];
                           const lastSet = updated[exIdx].sets[updated[exIdx].sets.length - 1] || {
                             weight: 20,
@@ -1238,7 +1261,7 @@ export default function App() {
                           });
                           setExercises(updated);
                         }}
-                        className="text-[11px] font-bold bg-zinc-800 px-2.5 py-1 rounded-lg"
+                        className="text-[11px] font-bold bg-zinc-800 px-2.5 py-1 rounded-lg active:scale-95 transition"
                       >
                         + Set
                       </button>
@@ -1252,9 +1275,8 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Inline Quick Form Cues Drawer */}
                   {showGuide && libEntry && (
-                    <div className="rounded-2xl bg-zinc-950 border border-[#B8FF00]/30 p-3 text-xs space-y-1.5">
+                    <div className="rounded-2xl bg-zinc-950 border border-[#B8FF00]/30 p-3 text-xs space-y-1.5 animate-tab-enter">
                       <p className="font-black text-[#B8FF00] uppercase text-[10px]">
                         Form Checklist ({libEntry.muscle})
                       </p>
@@ -1266,7 +1288,6 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Set Rows */}
                   <div className="grid grid-cols-12 gap-2 text-[10px] font-bold uppercase text-zinc-500 px-1">
                     <span className="col-span-3">Set</span>
                     <span className="col-span-3 text-center">Kg</span>
@@ -1282,16 +1303,16 @@ export default function App() {
                     return (
                       <div
                         key={sIdx}
-                        className={`grid grid-cols-12 items-center gap-2 p-1.5 rounded-xl transition ${
+                        className={`grid grid-cols-12 items-center gap-2 p-1.5 rounded-xl transition-all duration-200 ${
                           s.done
-                            ? 'bg-[#B8FF00]/10 border border-[#B8FF00]/30'
+                            ? 'bg-[#B8FF00]/12 border border-[#B8FF00]/35'
                             : 'bg-zinc-900/60'
                         }`}
                       >
                         <div className="col-span-3 flex items-center gap-1 pl-1">
                           <span className="text-xs font-black text-zinc-400">#{sIdx + 1}</span>
                           {isPr && (
-                            <span className="inline-flex items-center gap-0.5 rounded bg-amber-400/20 px-1 py-0.5 text-[9px] font-black text-amber-300">
+                            <span className="inline-flex items-center gap-0.5 rounded bg-amber-400/20 px-1 py-0.5 text-[9px] font-black text-amber-300 animate-pulse">
                               <Crown className="h-2.5 w-2.5" /> PR
                             </span>
                           )}
@@ -1324,11 +1345,28 @@ export default function App() {
                               const nextDone = !updated[exIdx].sets[sIdx].done;
                               updated[exIdx].sets[sIdx].done = nextDone;
                               setExercises(updated);
-                              if (nextDone) triggerRestForExercise(ex.name);
+
+                              if (nextDone) {
+                                triggerRestForExercise(ex.name);
+                                const prKey = `${ex.name.toLowerCase()}-${sIdx}`;
+                                if (isPr && !celebratedPrKeys.has(prKey)) {
+                                  triggerHaptic([45, 35, 90]);
+                                  setCelebratedPrKeys(new Set(celebratedPrKeys).add(prKey));
+                                  setCelebration({
+                                    type: 'pr',
+                                    badgeText: 'ALL-TIME RECORD',
+                                    title: `New ${ex.name} PR!`,
+                                    subtitle: `You just crushed ${s.weight} kg × ${s.reps} reps — beating your previous best estimated 1RM.`,
+                                    accentColor: '#FACC15',
+                                  });
+                                } else {
+                                  triggerHaptic(30);
+                                }
+                              }
                             }}
-                            className={`px-2.5 py-1.5 rounded-lg border transition ${
+                            className={`px-2.5 py-1.5 rounded-lg border active:scale-90 transition ${
                               s.done
-                                ? 'bg-[#B8FF00] border-[#B8FF00] text-black'
+                                ? 'bg-[#B8FF00] border-[#B8FF00] text-black shadow-[0_0_12px_rgba(184,255,0,0.4)]'
                                 : 'bg-zinc-950 border-zinc-700 text-zinc-400 hover:border-[#B8FF00]'
                             }`}
                           >
@@ -1342,7 +1380,6 @@ export default function App() {
               );
             })}
 
-            {/* Finish Session Box */}
             <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3">
               <input
                 type="text"
@@ -1355,13 +1392,12 @@ export default function App() {
               <button
                 onClick={handleFinishWorkout}
                 disabled={savingWorkout}
-                className="w-full bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm shadow-[0_0_25px_rgba(184,255,0,0.25)] transition"
+                className="w-full bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm animate-glow-breathe active:scale-[0.98] transition"
               >
                 {savingWorkout ? 'SAVING SESSION...' : 'FINISH & POST TO CLUB (+50 XP)'}
               </button>
             </div>
 
-            {/* Expandable Workout History */}
             <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-2.5">
               <h3 className="text-xs font-black uppercase tracking-wider text-zinc-400">
                 Past Workouts (Tap to Inspect or Repeat)
@@ -1401,7 +1437,7 @@ export default function App() {
                       </div>
 
                       {isOpen && (
-                        <div className="border-t border-white/5 bg-zinc-950/80 p-3 space-y-2.5 text-xs">
+                        <div className="border-t border-white/5 bg-zinc-950/80 p-3 space-y-2.5 text-xs animate-tab-enter">
                           {Object.keys(grouped).length === 0 ? (
                             <p className="text-zinc-500">No individual sets recorded for this session.</p>
                           ) : (
@@ -1426,6 +1462,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => {
+                                triggerHaptic(25);
                                 setWorkoutTitle(w.workout_type);
                                 setExercises(
                                   Object.entries(grouped).map(([exName, sets]) => ({
@@ -1440,7 +1477,7 @@ export default function App() {
                                 setWorkoutActive(true);
                                 showToast(`Loaded "${w.workout_type}" into active tracker!`);
                               }}
-                              className="w-full mt-2 flex items-center justify-center gap-1.5 bg-[#B8FF00]/15 border border-[#B8FF00]/40 text-[#B8FF00] font-black py-2 rounded-xl text-xs"
+                              className="w-full mt-2 flex items-center justify-center gap-1.5 bg-[#B8FF00]/15 border border-[#B8FF00]/40 text-[#B8FF00] font-black py-2 rounded-xl text-xs active:scale-95 transition"
                             >
                               <RotateCcw className="w-3.5 h-3.5" /> REPEAT THIS WORKOUT
                             </button>
@@ -1467,9 +1504,9 @@ export default function App() {
                 return (
                   <div
                     key={m.id}
-                    className={`flex items-center justify-between p-3 rounded-2xl border ${
+                    className={`flex items-center justify-between p-3 rounded-2xl border transition-all ${
                       idx === 0
-                        ? 'bg-[#B8FF00]/10 border-[#B8FF00]/40'
+                        ? 'bg-[#B8FF00]/10 border-[#B8FF00]/40 shadow-[0_0_20px_rgba(184,255,0,0.1)]'
                         : 'bg-zinc-900/80 border-white/5'
                     }`}
                   >
@@ -1517,7 +1554,7 @@ export default function App() {
                   onChange={(e) => setNewChallengeTitle(e.target.value)}
                   className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-xs outline-none focus:border-[#B8FF00]"
                 />
-                <button type="submit" className="bg-[#B8FF00] text-black font-black px-3.5 rounded-xl text-xs">ADD</button>
+                <button type="submit" className="bg-[#B8FF00] text-black font-black px-3.5 rounded-xl text-xs active:scale-95 transition">ADD</button>
               </form>
 
               {challenges.map((c) => (
@@ -1549,7 +1586,7 @@ export default function App() {
                 </div>
                 <button
                   onClick={() => supabase.auth.signOut()}
-                  className="flex items-center gap-1.5 text-xs font-bold text-red-400 bg-red-500/10 border border-red-500/30 px-3 py-2 rounded-xl"
+                  className="flex items-center gap-1.5 text-xs font-bold text-red-400 bg-red-500/10 border border-red-500/30 px-3 py-2 rounded-xl active:scale-95 transition"
                 >
                   <LogOut className="w-3.5 h-3.5" /> Sign Out
                 </button>
@@ -1576,7 +1613,7 @@ export default function App() {
                       navigator.clipboard.writeText(activeClub.invite_code);
                       showToast('Invite code copied!');
                     }}
-                    className="text-xs font-bold text-[#B8FF00]"
+                    className="text-xs font-bold text-[#B8FF00] active:scale-95 transition"
                   >
                     COPY
                   </button>
@@ -1588,6 +1625,9 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* KINETIC PR & RANK-UP CELEBRATION MODAL */}
+      <CelebrationOverlay data={celebration} onClose={() => setCelebration(null)} />
 
       {/* FLOATING SMART REST TIMER PILL */}
       <SmartRestTimerPill
@@ -1621,13 +1661,19 @@ export default function App() {
           return (
             <button
               key={item.id}
-              onClick={() => setActiveTab(item.id as any)}
-              className={`flex flex-col items-center gap-1 px-3 py-1.5 rounded-2xl transition ${
+              onClick={() => {
+                triggerHaptic(12);
+                setActiveTab(item.id as any);
+              }}
+              className={`relative flex flex-col items-center gap-1 px-3 py-1.5 rounded-2xl active:scale-90 transition-all duration-200 ${
                 active
-                  ? 'text-[#B8FF00] bg-[#B8FF00]/10'
+                  ? 'text-[#B8FF00] bg-[#B8FF00]/12 scale-105'
                   : 'text-zinc-500 hover:text-zinc-300'
               }`}
             >
+              {active && (
+                <span className="absolute -top-2 h-0.5 w-6 rounded-full bg-[#B8FF00] shadow-[0_0_8px_#B8FF00]" />
+              )}
               <Icon className="w-5 h-5" />
               <span className="text-[10px] font-extrabold">{item.label}</span>
             </button>
