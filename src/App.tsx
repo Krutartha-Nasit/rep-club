@@ -467,7 +467,10 @@ export default function App() {
   };
 
   const handleFinishWorkout = async () => {
-    if (!activeClub || !session) return;
+    if (!activeClub || !session) {
+      showToast('Error: No active club or user session.');
+      return;
+    }
     setSavingWorkout(true);
     const mins = Math.max(1, Math.round(secondsElapsed / 60));
     const finalTitle = workoutTitle.trim() || `${workoutType} Session`;
@@ -476,7 +479,8 @@ export default function App() {
     const nextRankObj = getRankForXp(prevXp + 50).current;
     const promoted = nextRankObj.name !== prevRank;
 
-    const { data: workout, error } = await supabase
+    // 1. Insert Workout & Check Error Explicitly
+    const { data: workout, error: workoutErr } = await supabase
       .from('workouts')
       .insert({
         user_id: session.user.id,
@@ -489,18 +493,67 @@ export default function App() {
       .select()
       .single();
 
-    if (!error && workout && exercises.length > 0) {
+    if (workoutErr || !workout) {
+      console.error('Workout insert failed:', workoutErr);
+      setSavingWorkout(false);
+      showToast(`Save failed: ${workoutErr?.message || 'Check Supabase RLS policies'}`);
+      return;
+    }
+
+    // 2. Insert Individual Sets
+    if (exercises.length > 0) {
       const rows = exercises.flatMap((ex) =>
         ex.sets.map((s, idx) => ({
           workout_id: workout.id,
           exercise_name: ex.name,
           set_number: idx + 1,
-          reps: s.reps,
-          weight: s.weight,
+          reps: Number(s.reps) || 0,
+          weight: Number(s.weight) || 0,
         }))
       );
-      await supabase.from('workout_exercises').insert(rows);
+      const { error: setsErr } = await supabase.from('workout_exercises').insert(rows);
+      if (setsErr) {
+        console.error('Sets insert failed:', setsErr);
+        showToast(`Workout saved, but sets failed: ${setsErr.message}`);
+      }
     }
+
+    // 3. Create Verified Workout Post in Club Feed
+    const summaryLines = exercises.map(
+      (ex) => `• ${ex.name} (${ex.sets.length} sets)`
+    );
+    const postBody = [
+      `Completed ${finalTitle} (${mins} mins)`,
+      ...summaryLines,
+      workoutNotes.trim() ? `"${workoutNotes.trim()}"` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    await supabase.from('posts').insert({
+      group_id: activeClub.id,
+      user_id: session.user.id,
+      post_type: 'workout',
+      content: postBody,
+      image_url: null,
+    });
+
+    // 4. Increment Profile XP & Total Workouts
+    const newXp = prevXp + 50;
+    const newTotal = (profile?.total_workouts || 0) + 1;
+    const newStreak = checkedInTodayIds.has(session.user.id)
+      ? Math.max(1, profile?.current_streak || 1)
+      : (profile?.current_streak || 0) + 1;
+
+    await supabase
+      .from('profiles')
+      .update({
+        xp: newXp,
+        total_workouts: newTotal,
+        current_streak: newStreak,
+        longest_streak: Math.max(profile?.longest_streak || 0, newStreak),
+      })
+      .eq('id', session.user.id);
 
     triggerHaptic([50, 40, 100]);
     setSavingWorkout(false);
