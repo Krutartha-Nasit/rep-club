@@ -479,12 +479,13 @@ export default function App() {
     const nextRankObj = getRankForXp(prevXp + 50).current;
     const promoted = nextRankObj.name !== prevRank;
 
-    // 1. Insert Workout & Check Error Explicitly
+    // 1. Insert Workout with required title column & check error explicitly
     const { data: workout, error: workoutErr } = await supabase
       .from('workouts')
       .insert({
         user_id: session.user.id,
         group_id: activeClub.id,
+        title: finalTitle,
         workout_type: finalTitle,
         duration_minutes: mins,
         notes: workoutNotes,
@@ -1008,7 +1009,7 @@ export default function App() {
                     </div>
                   )}
 
-                  {post.content && <p className="text-sm text-zinc-100 leading-relaxed">{post.content}</p>}
+                  {post.content && <p className="text-sm text-zinc-100 leading-relaxed whitespace-pre-line">{post.content}</p>}
 
                   {post.image_url && (
                     <img src={post.image_url} alt="Workout" className="w-full max-h-80 object-cover rounded-2xl border border-white/10" />
@@ -1473,7 +1474,7 @@ export default function App() {
                         className="flex justify-between items-center p-3 cursor-pointer"
                       >
                         <div>
-                          <p className="text-sm font-bold text-white">{w.workout_type}</p>
+                          <p className="text-sm font-bold text-white">{w.title || w.workout_type}</p>
                           <p className="text-[11px] text-zinc-400">
                             {new Date(w.completed_at).toLocaleDateString()} · {w.duration_minutes} mins ·{' '}
                             {Object.keys(grouped).length} exercises
@@ -1516,7 +1517,7 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 triggerHaptic(25);
-                                setWorkoutTitle(w.workout_type);
+                                setWorkoutTitle(w.title || w.workout_type);
                                 setExercises(
                                   Object.entries(grouped).map(([exName, sets]) => ({
                                     name: exName,
@@ -1528,7 +1529,7 @@ export default function App() {
                                   }))
                                 );
                                 setWorkoutActive(true);
-                                showToast(`Loaded "${w.workout_type}" into active tracker!`);
+                                showToast(`Loaded "${w.title || w.workout_type}" into active tracker!`);
                               }}
                               className="w-full mt-2 flex items-center justify-center gap-1.5 bg-[#B8FF00]/15 border border-[#B8FF00]/40 text-[#B8FF00] font-black py-2 rounded-xl text-xs active:scale-95 transition"
                             >
