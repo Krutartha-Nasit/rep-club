@@ -9,7 +9,6 @@ import {
   Clock,
   Layers,
   Flame,
-  Check,
   Sparkles,
 } from 'lucide-react';
 import { getRankForXp } from './VisualWidgets';
