@@ -5,7 +5,7 @@ import {
   Heart, MessageSquare, Send, Trash2, Camera, Zap, Shield,
   Award, Play, Square, LogOut, Copy, Search, BookOpen, Timer,
   Bookmark, FolderOpen, ChevronDown, ChevronUp, Sparkles, RotateCcw,
-  Crown, Info
+  Crown, Info, Utensils
 } from 'lucide-react';
 import { ExerciseLibraryModal, SmartRestTimerPill } from './components/ExerciseTools';
 import {
@@ -16,6 +16,7 @@ import {
   useAnimatedNumber,
   type CelebrationData,
 } from './components/VisualWidgets';
+import { FuelAndRunTab, type CardioEntry } from './components/FuelAndRunTab';
 import { EXERCISE_LIBRARY, type ExerciseItem } from './data/exercises';
 
 interface Profile {
@@ -109,7 +110,7 @@ export default function App() {
   const [displayName, setDisplayName] = useState('');
   const [authError, setAuthError] = useState('');
 
-  const [activeTab, setActiveTab] = useState<'home' | 'feed' | 'workout' | 'ranks' | 'profile'>('home');
+  const [activeTab, setActiveTab] = useState<'home' | 'feed' | 'workout' | 'fuel' | 'ranks' | 'profile'>('home');
   const [profile, setProfile] = useState<Profile | null>(null);
   const [, setClubs] = useState<Club[]>([]);
   const [activeClub, setActiveClub] = useState<Club | null>(null);
@@ -479,7 +480,6 @@ export default function App() {
     const nextRankObj = getRankForXp(prevXp + 50).current;
     const promoted = nextRankObj.name !== prevRank;
 
-    // 1. Insert Workout with required title & split_type columns & check error explicitly
     const { data: workout, error: workoutErr } = await supabase
       .from('workouts')
       .insert({
@@ -502,7 +502,6 @@ export default function App() {
       return;
     }
 
-    // 2. Insert Individual Sets
     if (exercises.length > 0) {
       const rows = exercises.flatMap((ex) =>
         ex.sets.map((s, idx) => ({
@@ -520,7 +519,6 @@ export default function App() {
       }
     }
 
-    // 3. Create Verified Workout Post in Club Feed
     const summaryLines = exercises.map(
       (ex) => `• ${ex.name} (${ex.sets.length} sets)`
     );
@@ -540,7 +538,6 @@ export default function App() {
       image_url: null,
     });
 
-    // 4. Increment Profile XP & Total Workouts
     const newXp = prevXp + 50;
     const newTotal = (profile?.total_workouts || 0) + 1;
     const newStreak = checkedInTodayIds.has(session.user.id)
@@ -573,6 +570,63 @@ export default function App() {
         ? `You crossed ${nextRankObj.minXp} XP and climbed into the ${nextRankObj.name} Division.`
         : `${finalTitle} (${mins} mins) posted to ${activeClub.name}. Your streak is alive.`,
       accentColor: promoted ? nextRankObj.color : '#B8FF00',
+    });
+
+    await loadUserAndClubs(session.user.id);
+    setActiveTab('feed');
+  };
+
+  const handlePostCardioToClub = async (entry: CardioEntry) => {
+    if (!activeClub || !session) return;
+    const paceStr = (entry.durationMin / Math.max(0.1, entry.distanceKm)).toFixed(2);
+    const titleStr = `${entry.type} — ${entry.distanceKm} km`;
+    const prevXp = profile?.xp || 0;
+
+    const { error: wErr } = await supabase.from('workouts').insert({
+      user_id: session.user.id,
+      group_id: activeClub.id,
+      title: titleStr,
+      split_type: 'Cardio',
+      workout_type: titleStr,
+      duration_minutes: entry.durationMin,
+      notes: `Pace: ${paceStr} min/km${entry.avgHr ? ` | Avg HR: ${entry.avgHr} bpm` : ''}`,
+      completed_at: new Date().toISOString(),
+    });
+
+    if (wErr) {
+      showToast(`Cardio post failed: ${wErr.message}`);
+      return;
+    }
+
+    await supabase.from('posts').insert({
+      group_id: activeClub.id,
+      user_id: session.user.id,
+      post_type: 'workout',
+      content: `🏃‍♂️ ${entry.type}: ${entry.distanceKm} km in ${entry.durationMin} mins (${paceStr} min/km${entry.avgHr ? ` · ${entry.avgHr} bpm` : ''})`,
+      image_url: null,
+    });
+
+    const newStreak = checkedInTodayIds.has(session.user.id)
+      ? Math.max(1, profile?.current_streak || 1)
+      : (profile?.current_streak || 0) + 1;
+
+    await supabase
+      .from('profiles')
+      .update({
+        xp: prevXp + 50,
+        total_workouts: (profile?.total_workouts || 0) + 1,
+        current_streak: newStreak,
+        longest_streak: Math.max(profile?.longest_streak || 0, newStreak),
+      })
+      .eq('id', session.user.id);
+
+    triggerHaptic([45, 35, 80]);
+    setCelebration({
+      type: 'workout',
+      badgeText: '+50 HYBRID XP',
+      title: `${entry.type} Logged!`,
+      subtitle: `${entry.distanceKm} km in ${entry.durationMin} mins posted to ${activeClub.name}.`,
+      accentColor: '#38BDF8',
     });
 
     await loadUserAndClubs(session.user.id);
@@ -854,7 +908,17 @@ export default function App() {
               >
                 <Dumbbell className="w-4 h-4" /> START WORKOUT (+50 XP)
               </button>
-              {[...savedRoutines, ...BUILTIN_TEMPLATES].slice(0, 2).map((tpl) => (
+              <button
+                onClick={() => {
+                  triggerHaptic(20);
+                  setActiveTab('fuel');
+                }}
+                className="bg-[#111114] hover:border-[#B8FF00]/40 border border-white/10 p-3 rounded-2xl text-left active:scale-[0.97] transition"
+              >
+                <p className="text-[10px] font-black uppercase text-sky-400">Nutrition &amp; Runs</p>
+                <p className="text-xs font-bold text-white truncate mt-0.5">Log Macros / Zone 2</p>
+              </button>
+              {[...savedRoutines, ...BUILTIN_TEMPLATES].slice(0, 1).map((tpl) => (
                 <button
                   key={tpl.id}
                   onClick={() => {
@@ -863,7 +927,7 @@ export default function App() {
                   }}
                   className="bg-[#111114] hover:border-[#B8FF00]/40 border border-white/10 p-3 rounded-2xl text-left active:scale-[0.97] transition"
                 >
-                  <p className="text-[10px] font-black uppercase text-[#B8FF00]">1-Tap Launch</p>
+                  <p className="text-[10px] font-black uppercase text-[#B8FF00]">1-Tap Routine</p>
                   <p className="text-xs font-bold text-white truncate mt-0.5">{tpl.name}</p>
                 </button>
               ))}
@@ -1547,7 +1611,16 @@ export default function App() {
           </div>
         )}
 
-        {/* === TAB 4: LEADERBOARD & CHALLENGES === */}
+        {/* === TAB 4: FUEL & HYBRID RUN TRACKER === */}
+        {activeTab === 'fuel' && (
+          <FuelAndRunTab
+            onPostCardioToClub={handlePostCardioToClub}
+            onToast={showToast}
+            onHaptic={triggerHaptic}
+          />
+        )}
+
+        {/* === TAB 5: LEADERBOARD & CHALLENGES === */}
         {activeTab === 'ranks' && (
           <div className="space-y-5">
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-3">
@@ -1625,7 +1698,7 @@ export default function App() {
           </div>
         )}
 
-        {/* === TAB 5: PROFILE & SETTINGS === */}
+        {/* === TAB 6: PROFILE & SETTINGS === */}
         {activeTab === 'profile' && (
           <div className="space-y-4">
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-4">
@@ -1702,12 +1775,13 @@ export default function App() {
         }}
       />
 
-      {/* BOTTOM NAVIGATION BAR */}
-      <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-lg bg-[#070709]/90 backdrop-blur-xl border-t border-white/10 px-2 py-2 flex justify-around z-40">
+      {/* BOTTOM NAVIGATION BAR (6 TABS) */}
+      <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-lg bg-[#070709]/90 backdrop-blur-xl border-t border-white/10 px-1.5 py-2 flex justify-around z-40">
         {[
           { id: 'home', label: 'Home', icon: Flame },
           { id: 'feed', label: 'Feed', icon: Users },
-          { id: 'workout', label: 'Workout', icon: Dumbbell },
+          { id: 'workout', label: 'Lift', icon: Dumbbell },
+          { id: 'fuel', label: 'Fuel', icon: Utensils },
           { id: 'ranks', label: 'Ranks', icon: Trophy },
           { id: 'profile', label: 'Profile', icon: User },
         ].map((item) => {
@@ -1720,16 +1794,16 @@ export default function App() {
                 triggerHaptic(12);
                 setActiveTab(item.id as any);
               }}
-              className={`relative flex flex-col items-center gap-1 px-3 py-1.5 rounded-2xl active:scale-90 transition-all duration-200 ${
+              className={`relative flex flex-col items-center gap-1 px-2.5 py-1.5 rounded-2xl active:scale-90 transition-all duration-200 ${
                 active
                   ? 'text-[#B8FF00] bg-[#B8FF00]/12 scale-105'
                   : 'text-zinc-500 hover:text-zinc-300'
               }`}
             >
               {active && (
-                <span className="absolute -top-2 h-0.5 w-6 rounded-full bg-[#B8FF00] shadow-[0_0_8px_#B8FF00]" />
+                <span className="absolute -top-2 h-0.5 w-5 rounded-full bg-[#B8FF00] shadow-[0_0_8px_#B8FF00]" />
               )}
-              <Icon className="w-5 h-5" />
+              <Icon className="w-4 h-4" />
               <span className="text-[10px] font-extrabold">{item.label}</span>
             </button>
           );
