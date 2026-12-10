@@ -33,6 +33,11 @@ import {
   PlateCalculatorModal,
   OverloadNudgeBadge,
 } from './components/Phase5Features';
+import {
+  MuscleRecoveryCard,
+  IntervalTimerCard,
+  RepClubWrappedModal,
+} from './components/Phase6Features';
 import { TiltSpotlightCard } from './components/MotionPrimitives';
 import { EXERCISE_LIBRARY, type ExerciseItem } from './data/exercises';
 
@@ -161,6 +166,7 @@ export default function App() {
     weight: number;
     name: string;
   } | null>(null);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [inlineGuideEx, setInlineGuideEx] = useState<string | null>(null);
   const [lastLiftMap, setLastLiftMap] = useState<Record<string, { weight: number; reps: number; e1rm: number }>>({});
@@ -1100,6 +1106,8 @@ export default function App() {
               }}
             />
 
+            <MuscleRecoveryCard workoutHistory={workoutHistory} />
+
             <MuscleHeatmapCard muscleSets={muscleSets7d} />
 
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-4">
@@ -1417,6 +1425,8 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            <IntervalTimerCard onHaptic={triggerHaptic} />
 
             <div className="bg-[#111114] p-4 rounded-3xl border border-white/10 space-y-3">
               <div className="flex flex-wrap gap-1.5">
@@ -1950,6 +1960,14 @@ export default function App() {
           <div className="space-y-4">
             <InstallAppBanner onToast={showToast} />
 
+            <button
+              type="button"
+              onClick={() => setWrappedOpen(true)}
+              className="w-full rounded-2xl bg-gradient-to-r from-[#B8FF00]/20 via-sky-500/15 to-amber-400/20 border border-[#B8FF00]/40 py-3 text-xs font-black text-[#B8FF00] flex items-center justify-center gap-1.5 active:scale-[0.98] transition"
+            >
+              <Sparkles className="w-4 h-4" /> OPEN MONTHLY REP CLUB WRAPPED
+            </button>
+
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -2000,10 +2018,23 @@ export default function App() {
 
             <StrengthAnalyticsSection workoutHistory={workoutHistory} />
 
+            <MuscleRecoveryCard workoutHistory={workoutHistory} />
+
             <MuscleHeatmapCard muscleSets={muscleSets7d} />
           </div>
         )}
       </main>
+
+      {/* MONTHLY REP CLUB WRAPPED STORY DECK */}
+      <RepClubWrappedModal
+        isOpen={wrappedOpen}
+        onClose={() => setWrappedOpen(false)}
+        athleteName={profile?.display_name || 'Athlete'}
+        clubName={activeClub.name}
+        xp={xp}
+        streak={profile?.current_streak || 0}
+        workoutHistory={workoutHistory}
+      />
 
       {/* INTERACTIVE BARBELL PLATE CALCULATOR & WARM-UP RAMP MODAL */}
       <PlateCalculatorModal
