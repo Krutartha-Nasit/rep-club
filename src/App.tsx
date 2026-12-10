@@ -75,6 +75,16 @@ interface SavedRoutine {
 }
 
 const ROUTINES_STORAGE_KEY = 'rep_club_saved_routines_v1';
+const ACTIVE_WORKOUT_STORAGE_KEY = 'rep_club_active_workout_v1';
+
+function loadSavedActiveWorkout() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_WORKOUT_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 const BUILTIN_TEMPLATES: SavedRoutine[] = [
   {
@@ -123,6 +133,8 @@ function triggerHaptic(pattern: number | number[] = 25) {
 }
 
 export default function App() {
+  const initialDraft = useRef(loadSavedActiveWorkout()).current;
+
   const [session, setSession] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
@@ -132,7 +144,10 @@ export default function App() {
   const [displayName, setDisplayName] = useState('');
   const [authError, setAuthError] = useState('');
 
-  const [activeTab, setActiveTab] = useState<'home' | 'feed' | 'workout' | 'fuel' | 'ranks' | 'profile'>('home');
+  // Automatically restore the Lift tab if an active workout draft survived a reload
+  const [activeTab, setActiveTab] = useState<'home' | 'feed' | 'workout' | 'fuel' | 'ranks' | 'profile'>(
+    initialDraft?.workoutActive || (initialDraft?.exercises?.length ?? 0) > 0 ? 'workout' : 'home'
+  );
   const [profile, setProfile] = useState<Profile | null>(null);
   const [, setClubs] = useState<Club[]>([]);
   const [activeClub, setActiveClub] = useState<Club | null>(null);
@@ -150,13 +165,31 @@ export default function App() {
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [workoutActive, setWorkoutActive] = useState(false);
-  const [workoutTitle, setWorkoutTitle] = useState('Push Power');
-  const [workoutType, setWorkoutType] = useState('Push');
-  const [secondsElapsed, setSecondsElapsed] = useState(0);
-  const [exercises, setExercises] = useState<ActiveExercise[]>([]);
+  const [workoutActive, setWorkoutActive] = useState<boolean>(
+    initialDraft?.workoutActive ?? false
+  );
+  const [workoutStartedAt, setWorkoutStartedAt] = useState<number | null>(
+    initialDraft?.workoutStartedAt ?? null
+  );
+  const [workoutTitle, setWorkoutTitle] = useState<string>(
+    initialDraft?.workoutTitle ?? 'Push Power'
+  );
+  const [workoutType, setWorkoutType] = useState<string>(
+    initialDraft?.workoutType ?? 'Push'
+  );
+  const [secondsElapsed, setSecondsElapsed] = useState<number>(() => {
+    if (initialDraft?.workoutActive && initialDraft?.workoutStartedAt) {
+      return Math.max(0, Math.floor((Date.now() - initialDraft.workoutStartedAt) / 1000));
+    }
+    return initialDraft?.secondsElapsed ?? 0;
+  });
+  const [exercises, setExercises] = useState<ActiveExercise[]>(
+    initialDraft?.exercises ?? []
+  );
   const [exerciseSearch, setExerciseSearch] = useState('');
-  const [workoutNotes, setWorkoutNotes] = useState('');
+  const [workoutNotes, setWorkoutNotes] = useState<string>(
+    initialDraft?.workoutNotes ?? ''
+  );
   const [savingWorkout, setSavingWorkout] = useState(false);
   const [workoutHistory, setWorkoutHistory] = useState<any[]>([]);
   const [clubWorkouts, setClubWorkouts] = useState<any[]>([]);
@@ -222,6 +255,32 @@ export default function App() {
     }));
   };
 
+  const startOrResumeWorkout = () => {
+    setWorkoutActive(true);
+    setWorkoutStartedAt((prev) => prev ?? Date.now() - secondsElapsed * 1000);
+  };
+
+  const pauseWorkout = () => {
+    setWorkoutActive(false);
+    setWorkoutStartedAt(null);
+  };
+
+  const discardActiveWorkout = () => {
+    triggerHaptic(30);
+    setWorkoutActive(false);
+    setWorkoutStartedAt(null);
+    setSecondsElapsed(0);
+    setExercises([]);
+    setWorkoutNotes('');
+    setCelebratedPrKeys(new Set());
+    try {
+      localStorage.removeItem(ACTIVE_WORKOUT_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    showToast('Active workout draft cleared.');
+  };
+
   const addExerciseToSession = (name: string) => {
     triggerHaptic(20);
     const prev = lastLiftMap[name.toLowerCase()];
@@ -238,10 +297,14 @@ export default function App() {
         ],
       },
     ]);
-    if (!workoutActive) setWorkoutActive(true);
+    if (!workoutActive) startOrResumeWorkout();
   };
 
   useEffect(() => {
+    if (initialDraft?.workoutActive || (initialDraft?.exercises?.length ?? 0) > 0) {
+      showToast('⚡ Active workout restored automatically');
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
       if (session) loadUserAndClubs(session.user.id);
@@ -262,11 +325,49 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, []);
 
+  // Sleep-proof real-clock timer anchored to workoutStartedAt
   useEffect(() => {
     if (!workoutActive) return;
-    const interval = setInterval(() => setSecondsElapsed((s) => s + 1), 1000);
+    const startTs = workoutStartedAt ?? Date.now() - secondsElapsed * 1000;
+    if (!workoutStartedAt) setWorkoutStartedAt(startTs);
+
+    const interval = setInterval(() => {
+      setSecondsElapsed(Math.max(0, Math.floor((Date.now() - startTs) / 1000)));
+    }, 1000);
     return () => clearInterval(interval);
-  }, [workoutActive]);
+  }, [workoutActive, workoutStartedAt]);
+
+  // Auto-save active workout state on every edit so browser reloads never lose sets
+  useEffect(() => {
+    try {
+      if (workoutActive || exercises.length > 0) {
+        localStorage.setItem(
+          ACTIVE_WORKOUT_STORAGE_KEY,
+          JSON.stringify({
+            workoutActive,
+            workoutStartedAt,
+            workoutTitle,
+            workoutType,
+            secondsElapsed,
+            exercises,
+            workoutNotes,
+          })
+        );
+      } else {
+        localStorage.removeItem(ACTIVE_WORKOUT_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    workoutActive,
+    workoutStartedAt,
+    workoutTitle,
+    workoutType,
+    secondsElapsed,
+    exercises,
+    workoutNotes,
+  ]);
 
   const loadUserAndClubs = async (userId: string) => {
     setLoading(true);
@@ -567,9 +668,9 @@ export default function App() {
         };
       })
     );
-    setWorkoutActive(true);
+    startOrResumeWorkout();
     setShowRoutinesDrawer(false);
-    showToast(`Loaded "${routine.name}" — let's lift!`);
+    showToast(`Loaded "${routine.name}" — auto-saved as you lift!`);
   };
 
   const handleFinishWorkout = async () => {
@@ -680,8 +781,14 @@ export default function App() {
     const sessionTotalSets = exercises.reduce((sum, ex) => sum + ex.sets.length, 0);
 
     triggerHaptic([50, 40, 100]);
+    try {
+      localStorage.removeItem(ACTIVE_WORKOUT_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     setSavingWorkout(false);
     setWorkoutActive(false);
+    setWorkoutStartedAt(null);
     setSecondsElapsed(0);
     setExercises([]);
     setWorkoutNotes('');
@@ -998,10 +1105,14 @@ export default function App() {
             >
               {rankInfo.current.name}
             </span>
-            {workoutActive && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 px-2 py-0.5 text-[9px] font-black text-emerald-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" /> LIVE
-              </span>
+            {(workoutActive || exercises.length > 0) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('workout')}
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 px-2 py-0.5 text-[9px] font-black text-emerald-300"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" /> SAVED LIVE
+              </button>
             )}
           </div>
           <p className="text-[11px] text-zinc-400 flex items-center gap-1.5 mt-0.5">
@@ -1053,12 +1164,15 @@ export default function App() {
               <button
                 onClick={() => {
                   triggerHaptic(30);
-                  setWorkoutActive(true);
+                  startOrResumeWorkout();
                   setActiveTab('workout');
                 }}
                 className="col-span-2 bg-[#B8FF00] hover:bg-[#a6e600] text-black font-black py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2 animate-glow-breathe active:scale-[0.98] transition"
               >
-                <Dumbbell className="w-4 h-4" /> START WORKOUT (+50 XP)
+                <Dumbbell className="w-4 h-4" />{' '}
+                {workoutActive || exercises.length > 0
+                  ? `RESUME ${workoutTitle.toUpperCase()} (${exercises.length} EX)`
+                  : 'START WORKOUT (+50 XP)'}
               </button>
               <button
                 onClick={() => {
@@ -1310,28 +1424,48 @@ export default function App() {
                   placeholder="Workout Name (e.g. Heavy Push A)"
                   className="bg-transparent text-lg font-black text-white placeholder-zinc-500 outline-none border-b border-transparent focus:border-[#B8FF00] w-full"
                 />
-                <button
-                  onClick={() => {
-                    triggerHaptic(25);
-                    setWorkoutActive(!workoutActive);
-                  }}
-                  className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 active:scale-95 transition ${
-                    workoutActive
-                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                      : 'bg-[#B8FF00] text-black'
-                  }`}
-                >
-                  {workoutActive ? (
-                    <>
-                      <Square className="w-3.5 h-3.5" /> PAUSE
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5" /> START
-                    </>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {(workoutActive || exercises.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={discardActiveWorkout}
+                      className="px-2.5 py-2 rounded-xl text-[11px] font-bold bg-zinc-900 border border-white/10 text-zinc-400 hover:text-rose-400 active:scale-95 transition"
+                      title="Discard Active Draft"
+                    >
+                      CLEAR
+                    </button>
                   )}
-                </button>
+                  <button
+                    onClick={() => {
+                      triggerHaptic(25);
+                      if (workoutActive) pauseWorkout();
+                      else startOrResumeWorkout();
+                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 active:scale-95 transition ${
+                      workoutActive
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        : 'bg-[#B8FF00] text-black'
+                    }`}
+                  >
+                    {workoutActive ? (
+                      <>
+                        <Square className="w-3.5 h-3.5" /> PAUSE
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5" /> START
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
+
+              {(workoutActive || exercises.length > 0) && (
+                <div className="flex items-center justify-between rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-1.5 text-[10px] font-bold text-emerald-300">
+                  <span>● Auto-Saved Vault Active — survives phone lock &amp; reloads</span>
+                  <span>LIVE</span>
+                </div>
+              )}
 
               <div className="grid grid-cols-3 gap-2">
                 <div className="bg-zinc-950/80 rounded-2xl p-2.5 border border-white/5">
@@ -1808,7 +1942,7 @@ export default function App() {
                                       })),
                                     }))
                                   );
-                                  setWorkoutActive(true);
+                                  startOrResumeWorkout();
                                   showToast(`Loaded "${w.title || w.workout_type}" into active tracker!`);
                                 }}
                                 className="flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-white font-black py-2 rounded-xl text-xs active:scale-95 transition"
