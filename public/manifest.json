@@ -1,18 +1,32 @@
 {
+  "id": "/",
   "name": "REP CLUB — Private Crew Fitness",
   "short_name": "REP CLUB",
-  "description": "Log lifts, track 1RM PRs, duel your crew, and rank up.",
+  "description": "Log lifts, track 1RM PRs, defeat weekly crew raid bosses, and duel your squad.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#070709",
   "theme_color": "#070709",
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
