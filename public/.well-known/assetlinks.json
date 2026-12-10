@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "dev.workers.krutarthanasit.rep_club.twa",
+        "sha256_cert_fingerprints": ["9F:36:51:23:19:FA:44:1F:7A:A4:0D:DA:0C:9A:AC:0F:36:AD:45:6E:07:63:BB:D6:6D:B8:BF:34:F4:2A:18:B3"]
+      }
+    }]
