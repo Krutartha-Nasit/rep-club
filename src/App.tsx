@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { motion } from 'framer-motion';
 import { supabase } from './lib/supabase';
 import {
   Flame, Trophy, Dumbbell, Users, User, Bell, Plus, Check,
   Heart, MessageSquare, Send, Trash2, Camera, Zap, Shield,
   Award, Play, Square, LogOut, Copy, Search, BookOpen, Timer,
   Bookmark, FolderOpen, ChevronDown, ChevronUp, Sparkles, RotateCcw,
-  Crown, Info, Utensils, Share2
+  Crown, Info, Utensils, Share2, Disc
 } from 'lucide-react';
 import { ExerciseLibraryModal, SmartRestTimerPill } from './components/ExerciseTools';
 import {
@@ -27,6 +28,12 @@ import {
   InstallAppBanner,
   StrengthAnalyticsSection,
 } from './components/Phase4Analytics';
+import {
+  CrewRaidBossCard,
+  PlateCalculatorModal,
+  OverloadNudgeBadge,
+} from './components/Phase5Features';
+import { TiltSpotlightCard } from './components/MotionPrimitives';
 import { EXERCISE_LIBRARY, type ExerciseItem } from './data/exercises';
 
 interface Profile {
@@ -150,6 +157,10 @@ export default function App() {
   const [clubWorkouts, setClubWorkouts] = useState<any[]>([]);
   const [clubDuels, setClubDuels] = useState<DuelRecord[]>([]);
   const [flexReceipt, setFlexReceipt] = useState<FlexReceiptData | null>(null);
+  const [plateCalcTarget, setPlateCalcTarget] = useState<{
+    weight: number;
+    name: string;
+  } | null>(null);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [inlineGuideEx, setInlineGuideEx] = useState<string | null>(null);
   const [lastLiftMap, setLastLiftMap] = useState<Record<string, { weight: number; reps: number; e1rm: number }>>({});
@@ -308,7 +319,6 @@ export default function App() {
       .limit(25);
     setWorkoutHistory(hist || []);
 
-    // Load all club workouts from last 14 days for live 1v1 Duel scoring
     const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
     const { data: allClubW } = await supabase
       .from('workouts')
@@ -317,7 +327,6 @@ export default function App() {
       .gte('completed_at', fourteenDaysAgo);
     setClubWorkouts(allClubW || []);
 
-    // Load 1v1 Crew Duels
     const { data: duelsData } = await supabase
       .from('club_duels')
       .select('*')
@@ -651,7 +660,6 @@ export default function App() {
       })
       .eq('id', session.user.id);
 
-    // Prepare shareable Flex Receipt snapshot before clearing state
     const receiptExercises = exercises.map((ex) => {
       const best = ex.sets.reduce(
         (top, s) => ((s.weight || 0) >= (top.weight || 0) ? s : top),
@@ -1024,14 +1032,16 @@ export default function App() {
         {/* === TAB 1: HOME DASHBOARD === */}
         {activeTab === 'home' && (
           <>
-            <RankHeroBanner
-              xp={xp}
-              streak={profile?.current_streak || 0}
-              workoutsCount={profile?.total_workouts || 0}
-              weeklyGoal={profile?.weekly_goal || 4}
-              weeklyDone={recentWorkouts.length}
-              checkedInToday={checkedInTodayIds.has(session.user.id)}
-            />
+            <TiltSpotlightCard>
+              <RankHeroBanner
+                xp={xp}
+                streak={profile?.current_streak || 0}
+                workoutsCount={profile?.total_workouts || 0}
+                weeklyGoal={profile?.weekly_goal || 4}
+                weeklyDone={recentWorkouts.length}
+                checkedInToday={checkedInTodayIds.has(session.user.id)}
+              />
+            </TiltSpotlightCard>
 
             <div className="grid grid-cols-2 gap-2.5">
               <button
@@ -1067,6 +1077,28 @@ export default function App() {
                 </p>
               </button>
             </div>
+
+            <CrewRaidBossCard
+              clubWorkouts={clubWorkouts}
+              members={clubMembers}
+              currentUserId={session.user.id}
+              onClaimRaidBonus={async () => {
+                if (!profile) return;
+                triggerHaptic([50, 40, 100]);
+                await supabase
+                  .from('profiles')
+                  .update({ xp: (profile.xp || 0) + 200 })
+                  .eq('id', session.user.id);
+                setCelebration({
+                  type: 'workout',
+                  badgeText: '+200 RAID XP',
+                  title: 'Raid Boss Defeated!',
+                  subtitle: 'Your crew crushed the weekly volume target and claimed +200 XP!',
+                  accentColor: '#FACC15',
+                });
+                await loadUserAndClubs(session.user.id);
+              }}
+            />
 
             <MuscleHeatmapCard muscleSets={muscleSets7d} />
 
@@ -1225,20 +1257,20 @@ export default function App() {
                   </div>
 
                   {post.comments?.length > 0 && (
-                 <div className="space-y-1.5 bg-zinc-900/70 p-2.5 rounded-xl">
-                   {post.comments.map((c: any) => {
-                     const commenter = clubMembers.find((m) => m.id === c.user_id);
-                     return (
-                       <p key={c.id} className="text-xs">
-                         <span className="font-bold text-zinc-200">
-                           @{commenter?.username || 'member'}:{' '}
-                         </span>
-                         <span className="text-zinc-300">{c.content}</span>
-                       </p>
-                     );
-                   })}
-                 </div>
-               )}
+                    <div className="space-y-1.5 bg-zinc-900/70 p-2.5 rounded-xl">
+                      {post.comments.map((c: any) => {
+                        const commenter = clubMembers.find((m) => m.id === c.user_id);
+                        return (
+                          <p key={c.id} className="text-xs">
+                            <span className="font-bold text-zinc-200">
+                              @{commenter?.username || 'member'}:{' '}
+                            </span>
+                            <span className="text-zinc-300">{c.content}</span>
+                          </p>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   <div className="flex gap-2">
                     <input
@@ -1499,6 +1531,19 @@ export default function App() {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        onClick={() =>
+                          setPlateCalcTarget({
+                            weight: ex.sets[0]?.weight || 60,
+                            name: ex.name,
+                          })
+                        }
+                        className="text-[11px] font-bold bg-zinc-900 border border-white/10 text-zinc-300 hover:text-[#B8FF00] px-2 py-1 rounded-lg flex items-center gap-1 active:scale-95 transition"
+                        title="Barbell Plate Calculator"
+                      >
+                        <Disc className="w-3 h-3" /> Plates
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => triggerRestForExercise(ex.name)}
                         className="text-[11px] font-bold bg-zinc-900 border border-white/10 text-[#B8FF00] px-2.5 py-1 rounded-lg flex items-center gap-1 active:scale-95 transition"
                       >
@@ -1533,6 +1578,23 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+
+                  {prevLift && (
+                    <OverloadNudgeBadge
+                      prevWeight={prevLift.weight}
+                      prevReps={prevLift.reps}
+                      onApplyOverload={(nextWeight) => {
+                        triggerHaptic(25);
+                        const updated = [...exercises];
+                        updated[exIdx].sets = updated[exIdx].sets.map((st) => ({
+                          ...st,
+                          weight: nextWeight,
+                        }));
+                        setExercises(updated);
+                        showToast(`Applied +2.5kg progressive overload (${nextWeight}kg)!`);
+                      }}
+                    />
+                  )}
 
                   {showGuide && libEntry && (
                     <div className="rounded-2xl bg-zinc-950 border border-[#B8FF00]/30 p-3 text-xs space-y-1.5 animate-tab-enter">
@@ -1799,7 +1861,6 @@ export default function App() {
         {/* === TAB 5: LEADERBOARD, 1v1 DUELS & CHALLENGES === */}
         {activeTab === 'ranks' && (
           <div className="space-y-5">
-            {/* 1v1 CREW DUELS ARENA */}
             <CrewDuelsSection
               duels={clubDuels}
               members={clubMembers}
@@ -1887,10 +1948,8 @@ export default function App() {
         {/* === TAB 6: PROFILE & SETTINGS === */}
         {activeTab === 'profile' && (
           <div className="space-y-4">
-            {/* === TAB 6: PROFILE & SETTINGS === */}
-{activeTab === 'profile' && (
-  <div className="space-y-4">
-    <InstallAppBanner onToast={showToast} />
+            <InstallAppBanner onToast={showToast} />
+
             <div className="bg-[#111114] p-5 rounded-3xl border border-white/10 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -1938,12 +1997,20 @@ export default function App() {
                 </div>
               </div>
             </div>
-            <StrengthAnalyticsSection workoutHistory="{workoutHistory}"/>
-            
+
+            <StrengthAnalyticsSection workoutHistory={workoutHistory} />
+
             <MuscleHeatmapCard muscleSets={muscleSets7d} />
           </div>
         )}
       </main>
+
+      {/* INTERACTIVE BARBELL PLATE CALCULATOR & WARM-UP RAMP MODAL */}
+      <PlateCalculatorModal
+        targetWeight={plateCalcTarget?.weight ?? null}
+        exerciseName={plateCalcTarget?.name}
+        onClose={() => setPlateCalcTarget(null)}
+      />
 
       {/* SHAREABLE WORKOUT RECEIPT PNG FLEX MODAL */}
       <WorkoutFlexReceiptModal
@@ -1999,7 +2066,11 @@ export default function App() {
               }`}
             >
               {active && (
-                <span className="absolute -top-2 h-0.5 w-5 rounded-full bg-[#B8FF00] shadow-[0_0_8px_#B8FF00]" />
+                <motion.span
+                  layoutId="nav-active-pill"
+                  transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                  className="absolute -top-2 h-0.5 w-5 rounded-full bg-[#B8FF00] shadow-[0_0_8px_#B8FF00]"
+                />
               )}
               <Icon className="w-4 h-4" />
               <span className="text-[10px] font-extrabold">{item.label}</span>
